@@ -131,14 +131,48 @@ function rawPubFromKeyObj(keyObj) {
 function pubKeyObjFromRaw(raw, alg) {
   return crypto.createPublicKey({ key: Buffer.concat([spkiPrefix(alg), Buffer.from(raw)]), format: 'der', type: 'spki' });
 }
+function tryParseEd25519(candidatePem) {
+  try {
+    const k = crypto.createPrivateKey(candidatePem);
+    if (k.asymmetricKeyType !== 'ed25519') return null;
+    return k;
+  } catch { return null; }
+}
+function parseLicensePrivateKey(raw) {
+  let v = String(raw || '').replace(/\\n/g, '\n').trim();
+  v = v.replace(/^["']+|["']+$/g, '').trim();
+  // 1) Clean PEM block anywhere in the value (tolerates labels/quotes around it)
+  const block = v.match(/-----BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----/);
+  if (block) { const k = tryParseEd25519(block[0]); if (k) return k; }
+  // 2) Extract the longest base64-looking token and rebuild a PEM around it.
+  //    Handles: bare base64 PKCS8 pastes, one-line PEMs whose \n got mangled
+  //    during copy-paste on phones, and values with stray surrounding text.
+  const vClean = v.replace(/BEGIN PRIVATE KEY/gi, ' ').replace(/END PRIVATE KEY/gi, ' ').replace(/-+/g, ' ');
+  const rawCands = (vClean.match(/[A-Za-z0-9+/=_]{40,}/g) || []).sort((a, b) => b.length - a.length);
+  const cands = [];
+  for (const c of rawCands) {
+    // mangled separators can glue a stray char (e.g. 'n' from \n) to the blob — try trims too
+    for (const v2 of [c, c.slice(1), c.slice(0, -1), c.slice(1, -1)]) if (v2.length >= 40 && !cands.includes(v2)) cands.push(v2);
+  }
+  for (const cand of cands) {
+    const cleaned = cand.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+    const wrapped = cleaned.match(/.{1,64}/g).join('\n');
+    const pem = '-----BEGIN PRIVATE KEY-----\n' + wrapped + '\n-----END PRIVATE KEY-----\n';
+    const k = tryParseEd25519(pem);
+    if (k) return k;
+    try {
+      const k2 = crypto.createPrivateKey({ key: Buffer.from(cleaned, 'base64'), format: 'der', type: 'pkcs8' });
+      if (k2.asymmetricKeyType === 'ed25519') return k2;
+    } catch {}
+  }
+  throw new Error('LICENSE_PRIVATE_KEY invalid: could not parse an Ed25519 private key. Paste either the full PEM block (BEGIN...END, 3 lines) or the one-line version from the secrets file, with nothing before/after it.');
+}
 function initSigningKey() {
   if (SIGNING) return SIGNING;
   let privateKey = null;
   const envKey = process.env.LICENSE_PRIVATE_KEY || '';
   if (envKey) {
-    const v = envKey.replace(/\\n/g, '\n').trim();
-    try { privateKey = v.includes('BEGIN') ? crypto.createPrivateKey(v) : crypto.createPrivateKey({ key: Buffer.from(v, 'base64'), format: 'der', type: 'pkcs8' }); }
-    catch (e) { throw new Error('LICENSE_PRIVATE_KEY invalid: ' + e.message); }
+    privateKey = parseLicensePrivateKey(envKey);
   } else {
     ensureDataDir2();
     if (fs.existsSync(SIGNING_KEY_FILE)) {
