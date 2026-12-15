@@ -75,7 +75,7 @@ function saveDb(db, force) {
 let db = { keys: [] };
 let mongoCol = null;
 let mongoPayloadCol = null;
-let payloadMetaCache = null;
+let payloadMetaCache = {};
 let mongoSaveChain = Promise.resolve();
 function save() {
   if (mongoCol) {
@@ -92,15 +92,15 @@ function save() {
   saveDb(db, false);
 }
 async function initDb() {
-  if (!MONGODB_URI) { db = loadDb(); payloadMetaCache = getPayloadMetaFromFile(); return; }
+  if (!MONGODB_URI) { db = loadDb(); payloadMetaCache = scanFilePayloads(); return; }
   try {
     const { MongoClient } = await import('mongodb');
     const client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
     await client.connect();
     mongoCol = client.db(MONGODB_DB).collection('keys');
     mongoPayloadCol = client.db(MONGODB_DB).collection('payload');
-    try { const pdoc = await mongoPayloadCol.findOne({ _id: 'payload' }, { projection: { meta: 1 } }); payloadMetaCache = (pdoc && pdoc.meta) || getPayloadMetaFromFile(); }
-    catch (e) { console.error('Payload meta load failed:', e.message); payloadMetaCache = null; }
+    try { await refreshPayloadMeta(); }
+    catch (e) { console.error('Payload meta load failed:', e.message); payloadMetaCache = {}; }
     const doc = await mongoCol.findOne({ _id: 'state' });
     if (doc && Array.isArray(doc.keys)) {
       db = { keys: doc.keys };
@@ -120,7 +120,7 @@ async function initDb() {
     mongoCol = null;
     mongoPayloadCol = null;
     db = loadDb();
-    payloadMetaCache = getPayloadMetaFromFile();
+    payloadMetaCache = scanFilePayloads();
   }
 }
 
@@ -299,23 +299,81 @@ function publicKeyFingerprint(devicePubB64) {
   try { return sha256hex(fromB64url(devicePubB64)).slice(0, 16); } catch { return null; }
 }
 const PAYLOAD_MAGIC = Buffer.from('ZUTECH1\n');
-function getPayloadMetaFromFile() {
-  try { return JSON.parse(fs.readFileSync(PAYLOAD_META_FILE, 'utf8')); } catch { return null; }
+const PAYLOADS_DIR = path.join(DATA_DIR, 'payloads');
+function payloadIdFromFilename(fname) {
+  let b = path.basename(String(fname || 'payload.so')).toLowerCase();
+  b = b.replace(/^lib/, '').replace(/\.so$/, '').replace(/[^a-z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
+  return b || 'payload';
 }
-function getPayloadMeta() { return payloadMetaCache; }
+function sanitizePayloadId(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40);
+}
+function payloadFileFor(id) { return path.join(PAYLOADS_DIR, 'payload_' + id + '.enc'); }
+function payloadMetaFileFor(id) { return path.join(PAYLOADS_DIR, 'payload_' + id + '.json'); }
+function getPayloadMetaFromFile(id) {
+  const sid = sanitizePayloadId(id) || 'vasanth';
+  try { return { ...JSON.parse(fs.readFileSync(payloadMetaFileFor(sid), 'utf8')), id: sid }; } catch {}
+  if (sid === 'vasanth') { try { return { ...JSON.parse(fs.readFileSync(PAYLOAD_META_FILE, 'utf8')), id: sid }; } catch {} }
+  return null;
+}
+function scanFilePayloads() {
+  const map = {};
+  try {
+    for (const f of fs.readdirSync(PAYLOADS_DIR)) {
+      if (f.startsWith('payload_') && f.endsWith('.json')) {
+        const id = f.slice(8, -5);
+        try { map[id] = { ...JSON.parse(fs.readFileSync(path.join(PAYLOADS_DIR, f), 'utf8')), id }; } catch {}
+      }
+    }
+  } catch {}
+  try {
+    const lm = JSON.parse(fs.readFileSync(PAYLOAD_META_FILE, 'utf8'));
+    if (lm && !map['vasanth']) map['vasanth'] = { ...lm, id: 'vasanth' };
+  } catch {}
+  return map;
+}
+function getPayloadMeta(id) {
+  if (id) { const sid = sanitizePayloadId(id); return (sid && payloadMetaCache[sid]) || null; }
+  return payloadMetaCache['vasanth'] || Object.values(payloadMetaCache)[0] || null;
+}
+function resolvePayloadId(requested) {
+  const sid = sanitizePayloadId(requested || '');
+  if (sid) return sid;
+  if (payloadMetaCache['vasanth']) return 'vasanth';
+  const ks = Object.keys(payloadMetaCache);
+  return ks.length ? ks[0] : 'vasanth';
+}
 async function refreshPayloadMeta() {
+  const fileMap = scanFilePayloads();
   if (mongoPayloadCol) {
-    try { const doc = await mongoPayloadCol.findOne({ _id: 'payload' }, { projection: { meta: 1 } }); payloadMetaCache = (doc && doc.meta) || getPayloadMetaFromFile(); return payloadMetaCache; }
-    catch (e) { console.error('Payload meta refresh failed:', e.message); }
+    try {
+      const docs = await mongoPayloadCol.find({}, { projection: { meta: 1 } }).toArray();
+      const map = { ...fileMap };
+      for (const doc of docs) {
+        if (doc.meta) { const id = doc._id === 'payload' ? 'vasanth' : doc._id; map[id] = { ...doc.meta, id }; }
+      }
+      payloadMetaCache = map;
+      return payloadMetaCache;
+    } catch (e) { console.error('Payload meta refresh failed:', e.message); }
   }
-  payloadMetaCache = getPayloadMetaFromFile();
+  payloadMetaCache = fileMap;
   return payloadMetaCache;
 }
-async function deletePayloadEverywhere() {
-  if (mongoPayloadCol) { try { await mongoPayloadCol.deleteOne({ _id: 'payload' }); } catch (e) { console.error('Mongo payload delete failed:', e.message); } }
-  try { fs.unlinkSync(PAYLOAD_FILE); } catch {}
-  try { fs.unlinkSync(PAYLOAD_META_FILE); } catch {}
-  payloadMetaCache = null;
+async function deletePayloadEverywhere(requestedId) {
+  const sid = sanitizePayloadId(requestedId || '');
+  const id = sid || resolvePayloadId();
+  if (mongoPayloadCol) {
+    try { await mongoPayloadCol.deleteOne({ _id: id }); } catch (e) { console.error('Mongo payload delete failed:', e.message); }
+    if (id === 'vasanth') { try { await mongoPayloadCol.deleteOne({ _id: 'payload' }); } catch {} }
+  }
+  try { fs.unlinkSync(payloadFileFor(id)); } catch {}
+  try { fs.unlinkSync(payloadMetaFileFor(id)); } catch {}
+  if (id === 'vasanth') {
+    try { fs.unlinkSync(PAYLOAD_FILE); } catch {}
+    try { fs.unlinkSync(PAYLOAD_META_FILE); } catch {}
+  }
+  delete payloadMetaCache[id];
+  return id;
 }
 function binaryToBuffer(enc) {
   if (!enc) return null;
@@ -327,37 +385,49 @@ function binaryToBuffer(enc) {
 }
 async function savePayloadEncrypted(filename, plaintext) {
   ensureDataDir2();
+  fs.mkdirSync(PAYLOADS_DIR, { recursive: true });
+  const id = payloadIdFromFilename(filename);
   const enc = aesGcmEncrypt(payloadMasterKey(), plaintext, filename);
   const blob = Buffer.concat([PAYLOAD_MAGIC, enc.nonce, enc.tag, enc.ct]);
-  const meta = { filename, size: plaintext.length, sha256: sha256hex(plaintext), enc_size: blob.length, updated_at: nowIso() };
+  const meta = { id, filename, size: plaintext.length, sha256: sha256hex(plaintext), enc_size: blob.length, updated_at: nowIso() };
   // Prefer MongoDB storage (permanent across redeploys), 15MB safety margin under the 16MB doc limit.
   if (mongoPayloadCol && blob.length < 15 * 1024 * 1024) {
-    await mongoPayloadCol.updateOne({ _id: 'payload' }, { $set: { enc: blob, meta, updated_at: meta.updated_at } }, { upsert: true });
-    try { fs.unlinkSync(PAYLOAD_FILE); } catch {}
-    try { fs.unlinkSync(PAYLOAD_META_FILE); } catch {}
-    payloadMetaCache = meta;
+    await mongoPayloadCol.updateOne({ _id: id }, { $set: { enc: blob, meta, updated_at: meta.updated_at } }, { upsert: true });
+    try { fs.unlinkSync(payloadFileFor(id)); } catch {}
+    try { fs.unlinkSync(payloadMetaFileFor(id)); } catch {}
+    if (id === 'vasanth') {
+      try { fs.unlinkSync(PAYLOAD_FILE); } catch {}
+      try { fs.unlinkSync(PAYLOAD_META_FILE); } catch {}
+    }
+    payloadMetaCache[id] = meta;
     return meta;
   }
-  const tmp = PAYLOAD_FILE + '.tmp';
+  const target = payloadFileFor(id);
+  const tmp = target + '.tmp';
   fs.writeFileSync(tmp, blob);
-  fs.renameSync(tmp, PAYLOAD_FILE);
-  fs.writeFileSync(PAYLOAD_META_FILE, JSON.stringify(meta, null, 2));
-  payloadMetaCache = meta;
+  fs.renameSync(tmp, target);
+  fs.writeFileSync(payloadMetaFileFor(id), JSON.stringify(meta, null, 2));
+  payloadMetaCache[id] = meta;
   return meta;
 }
-async function loadPayloadPlaintext() {
-  let meta = getPayloadMeta();
+async function loadPayloadPlaintext(requestedId) {
+  await refreshPayloadMeta();
+  const id = resolvePayloadId(requestedId);
+  let meta = payloadMetaCache[id] || null;
   let blob = null;
   if (mongoPayloadCol) {
     try {
-      const doc = await mongoPayloadCol.findOne({ _id: 'payload' });
+      let doc = await mongoPayloadCol.findOne({ _id: id });
+      if (!doc && id === 'vasanth') doc = await mongoPayloadCol.findOne({ _id: 'payload' });
       if (doc && doc.enc) { blob = binaryToBuffer(doc.enc); meta = doc.meta || meta; }
     } catch (e) { console.error('Mongo payload load failed, trying file:', e.message); }
   }
   if (!blob) {
-    meta = meta || getPayloadMetaFromFile();
-    if (!meta || !fs.existsSync(PAYLOAD_FILE)) return null;
-    blob = fs.readFileSync(PAYLOAD_FILE);
+    meta = meta || getPayloadMetaFromFile(id);
+    let fp = payloadFileFor(id);
+    if (id === 'vasanth' && !fs.existsSync(fp) && fs.existsSync(PAYLOAD_FILE)) fp = PAYLOAD_FILE;
+    if (!meta || !fs.existsSync(fp)) return null;
+    blob = fs.readFileSync(fp);
   }
   if (!meta) return null;
   const off = PAYLOAD_MAGIC.length;
@@ -366,7 +436,7 @@ async function loadPayloadPlaintext() {
   const tag = blob.subarray(off + 12, off + 28);
   const ct = blob.subarray(off + 28);
   const pt = aesGcmDecrypt(payloadMasterKey(), nonce, ct, tag, meta.filename);
-  return { meta, plaintext: pt };
+  return { meta, plaintext: pt, id };
 }
 function readRawBody(req, limit) {
   return new Promise((resolve) => {
@@ -678,7 +748,7 @@ const server = http.createServer(async (req, res) => {
     const auth = authenticateV2(req, res, 'payload', body.nonce);
     if (!auth) return;
     let loaded;
-    try { loaded = await loadPayloadPlaintext(); } catch (e) { return sendJson(res, 500, { success: false, valid: false, status: 'payload_corrupt', message: e.message }); }
+    try { loaded = await loadPayloadPlaintext(body.payload); } catch (e) { return sendJson(res, 500, { success: false, valid: false, status: 'payload_corrupt', message: e.message }); }
     if (!loaded) return sendJson(res, 404, { success: false, valid: false, status: 'payload_not_ready', message: 'no mod payload uploaded by admin yet' });
     // Re-encrypt fresh for THIS device only: ephemeral X25519 -> HKDF -> AES-256-GCM.
     // Ciphertext intercepted by anyone else (or a patched client with no valid key) is useless.
@@ -689,7 +759,7 @@ const server = http.createServer(async (req, res) => {
     const enc = aesGcmEncrypt(key, loaded.plaintext, auth.payload.jti);
     return sendJson(res, 200, {
       success: true, valid: true, status: 'active',
-      filename: loaded.meta.filename, size: loaded.meta.size, sha256: loaded.meta.sha256,
+      payload_id: loaded.id, filename: loaded.meta.filename, size: loaded.meta.size, sha256: loaded.meta.sha256,
       alg: 'X25519+HKDF-SHA256+AES-256-GCM',
       ephemeral_pub: b64url(ephPubRaw), nonce: b64url(enc.nonce), ciphertext: b64url(enc.ct), tag: b64url(enc.tag),
       aad: auth.payload.jti, license_expires_at: auth.lic.expires_at || null, server_time: nowIso()
@@ -743,11 +813,13 @@ const server = http.createServer(async (req, res) => {
       } catch (e) { return sendJson(res, 500, { ok: false, message: e.message }); }
     }
     if (p === '/api/admin/payload' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, payload: await refreshPayloadMeta() });
+      const metas = await refreshPayloadMeta();
+      const list = Object.values(metas);
+      return sendJson(res, 200, { ok: true, payloads: list, payload: metas['vasanth'] || list[0] || null });
     }
     if (p === '/api/admin/payload' && req.method === 'DELETE') {
-      await deletePayloadEverywhere();
-      return sendJson(res, 200, { ok: true });
+      const delId = await deletePayloadEverywhere(url.searchParams.get('name') || url.searchParams.get('id') || '');
+      return sendJson(res, 200, { ok: true, id: delId });
     }
     const body = (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') ? await readBody(req) : {};
 

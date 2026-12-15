@@ -277,6 +277,7 @@
       <h3>Mod Payload (v2 — .so Protection)</h3>
       <div class="sub">Upload your mod file here (e.g. mod.so). It is stored encrypted on the server and only a device bound to a valid key can receive it — every download is encrypted for that device alone. Do not use the legacy /api/verify with a .so loader.</div>
       <div class="meta" id="payloadMeta">—</div>
+      <select id="payloadSelect" class="field" style="width:100%;background:#0b0f16;border:1px solid var(--line);border-radius:14px;color:var(--text);padding:11px 14px;font-size:14px;outline:none;margin-bottom:10px;font-family:inherit"></select>
       <div class="payload-row">
         <label class="ghost-btn" for="payloadFile" style="cursor:pointer">Upload New Payload</label>
         <input id="payloadFile" type="file" accept=".so,.bin,.dex,.apk" hidden>
@@ -439,9 +440,24 @@ async function loadPayloadMeta() {
   if (!el) return;
   try {
     const { data } = await api('/api/admin/payload');
-    if (data.ok && data.payload) {
-      el.textContent = data.payload.filename + ' · ' + data.payload.size + ' bytes · sha256 ' + String(data.payload.sha256 || '').slice(0, 16) + '… · ' + data.payload.updated_at;
+    const list = data.payloads || (data.payload ? [data.payload] : []);
+    const sel = $('#payloadSelect');
+    if (sel) {
+      const prev = sel.value;
+      sel.innerHTML = '';
+      for (const p of list) {
+        const o = document.createElement('option');
+        o.value = p.id || '';
+        o.textContent = (p.id || '?') + ' — ' + p.filename;
+        sel.appendChild(o);
+      }
+      if (prev && list.some(p => p.id === prev)) sel.value = prev;
+    }
+    if (data.ok && list.length) {
+      el.style.whiteSpace = 'pre-line';
+      el.textContent = list.map(p => (p.id || '?') + ' · ' + p.filename + ' · ' + p.size + ' bytes · sha256 ' + String(p.sha256 || '').slice(0, 16) + '… · ' + p.updated_at).join('\n');
     } else {
+      el.style.whiteSpace = '';
       el.textContent = 'No payload yet — upload your mod file';
     }
   } catch (e) { el.textContent = 'Could not load payload status'; }
@@ -459,8 +475,11 @@ $('#payloadFile').addEventListener('change', async (e) => {
   } catch (err) { toast('Upload failed'); }
 });
 $('#payloadDeleteBtn').addEventListener('click', async () => {
-  if (!confirm('Delete Mod Payload from the server? No device will be able to download it afterwards.')) return;
-  const { data } = await api('/api/admin/payload', { method: 'DELETE', body: {} });
+  const sel = $('#payloadSelect');
+  const name = sel && sel.value ? sel.value : '';
+  if (!name) { toast('No payload selected'); return; }
+  if (!confirm('Delete payload "' + name + '" from the server? Devices using it will no longer be able to download it.')) return;
+  const { data } = await api('/api/admin/payload?name=' + encodeURIComponent(name), { method: 'DELETE', body: {} });
   if (data.ok) { toast('Payload deleted'); loadPayloadMeta(); } else toast(data.message || 'Something went wrong');
 });
 
