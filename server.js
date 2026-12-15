@@ -290,6 +290,13 @@ function proofOk(givenHex, secret, msg) {
   const b = Buffer.from(hmacHex(secret, msg), 'hex');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
+function devicePubs(dev) {
+  if (!dev) return [];
+  const out = [];
+  if (dev.pub) out.push(dev.pub);
+  for (const x of (dev.pubs || [])) if (!out.includes(x)) out.push(x);
+  return out;
+}
 function findKeyByLid(lid) {
   if (!lid) return null;
   return db.keys.find(k => sha256hex(k.key) === lid) || null;
@@ -466,7 +473,7 @@ function publicKey(k) {
     expires_at: k.expires_at || null,
     max_devices: k.max_devices,
     devices_used: (k.devices || []).length,
-    devices: (k.devices || []).map(d => ({ id: d.id, pub: d.pub || null, pub_fingerprint: d.pub ? sha256hex(fromB64url(d.pub)).slice(0, 16) : null, first_seen: d.first_seen, last_seen: d.last_seen })),
+    devices: (k.devices || []).map(d => ({ id: d.id, pub: d.pub || null, pubs: devicePubs(d), pub_fingerprint: d.pub ? sha256hex(fromB64url(d.pub)).slice(0, 16) : null, first_seen: d.first_seen, last_seen: d.last_seen })),
     created_at: k.created_at,
     updated_at: k.updated_at
   };
@@ -646,7 +653,8 @@ function authenticateV2(req, res, purpose, bodyNonce) {
   if (!lic.active) { sendJson(res, 403, { success: false, valid: false, status: 'disabled', message: 'key disabled' }); return null; }
   if (isExpired(lic)) { sendJson(res, 403, { success: false, valid: false, status: 'expired', message: 'key expired' }); return null; }
   const dev = (lic.devices || []).find(d => d.id === sess.hwid);
-  if (!dev || !dev.pub || dev.pub !== sess.device_pub || payload.dpk !== sha256hex(fromB64url(sess.device_pub))) {
+  const devOk = dev && devicePubs(dev).includes(sess.device_pub);
+  if (!devOk || payload.dpk !== sha256hex(fromB64url(sess.device_pub))) {
     sendJson(res, 403, { success: false, valid: false, status: 'device_revoked', message: 'device binding changed — login again' });
     return null;
   }
@@ -717,15 +725,22 @@ const server = http.createServer(async (req, res) => {
     if (!lic.active) return sendJson(res, 200, { success: false, valid: false, status: 'disabled', message: 'key disabled' });
     if (isExpired(lic)) return sendJson(res, 200, { success: false, valid: false, status: 'expired', message: 'key expired' });
     let dev = (lic.devices || []).find(d => d.id === hwid);
-    if (dev && dev.pub && dev.pub !== devicePubB64) {
+    // One physical device (same HWID) may legitimately present a few different
+    // app-sandbox device keys (loader app + mod app each generate their own
+    // keypair in their private storage). Allow up to 3 registered pubkeys per
+    // HWID; a different HWID is still blocked by max_devices as before.
+    const knownPubs = devicePubs(dev);
+    if (dev && knownPubs.length && !knownPubs.includes(devicePubB64) && knownPubs.length >= 3) {
       return sendJson(res, 200, { success: false, valid: false, status: 'device_key_mismatch', message: 'this hwid is bound to a different device key — admin must reset devices' });
     }
     if (!dev) {
       if (lic.devices.length >= lic.max_devices) return sendJson(res, 200, { success: false, valid: false, status: 'device_limit', message: 'device limit reached' });
-      dev = { id: hwid, pub: devicePubB64, first_seen: nowIso(), last_seen: nowIso() };
+      dev = { id: hwid, pub: devicePubB64, pubs: [devicePubB64], first_seen: nowIso(), last_seen: nowIso() };
       lic.devices.push(dev);
     } else {
       if (!dev.pub) dev.pub = devicePubB64; // migrate legacy HWID-only binding
+      if (!knownPubs.includes(devicePubB64)) knownPubs.push(devicePubB64);
+      dev.pubs = knownPubs;
       dev.last_seen = nowIso();
     }
     lic.updated_at = nowIso();
