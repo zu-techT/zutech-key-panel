@@ -74,6 +74,8 @@ function saveDb(db, force) {
 }
 let db = { keys: [] };
 let mongoCol = null;
+let mongoPayloadCol = null;
+let payloadMetaCache = null;
 let mongoSaveChain = Promise.resolve();
 function save() {
   if (mongoCol) {
@@ -90,12 +92,15 @@ function save() {
   saveDb(db, false);
 }
 async function initDb() {
-  if (!MONGODB_URI) { db = loadDb(); return; }
+  if (!MONGODB_URI) { db = loadDb(); payloadMetaCache = getPayloadMetaFromFile(); return; }
   try {
     const { MongoClient } = await import('mongodb');
     const client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
     await client.connect();
     mongoCol = client.db(MONGODB_DB).collection('keys');
+    mongoPayloadCol = client.db(MONGODB_DB).collection('payload');
+    try { const pdoc = await mongoPayloadCol.findOne({ _id: 'payload' }, { projection: { meta: 1 } }); payloadMetaCache = (pdoc && pdoc.meta) || getPayloadMetaFromFile(); }
+    catch (e) { console.error('Payload meta load failed:', e.message); payloadMetaCache = null; }
     const doc = await mongoCol.findOne({ _id: 'state' });
     if (doc && Array.isArray(doc.keys)) {
       db = { keys: doc.keys };
@@ -113,7 +118,9 @@ async function initDb() {
     // Stay up on local file storage, but make the failure loud in the logs.
     console.error('MongoDB init failed, falling back to DATA_FILE storage:', e.message);
     mongoCol = null;
+    mongoPayloadCol = null;
     db = loadDb();
+    payloadMetaCache = getPayloadMetaFromFile();
   }
 }
 
@@ -292,24 +299,67 @@ function publicKeyFingerprint(devicePubB64) {
   try { return sha256hex(fromB64url(devicePubB64)).slice(0, 16); } catch { return null; }
 }
 const PAYLOAD_MAGIC = Buffer.from('ZUTECH1\n');
-function getPayloadMeta() {
+function getPayloadMetaFromFile() {
   try { return JSON.parse(fs.readFileSync(PAYLOAD_META_FILE, 'utf8')); } catch { return null; }
 }
-function savePayloadEncrypted(filename, plaintext) {
+function getPayloadMeta() { return payloadMetaCache; }
+async function refreshPayloadMeta() {
+  if (mongoPayloadCol) {
+    try { const doc = await mongoPayloadCol.findOne({ _id: 'payload' }, { projection: { meta: 1 } }); payloadMetaCache = (doc && doc.meta) || getPayloadMetaFromFile(); return payloadMetaCache; }
+    catch (e) { console.error('Payload meta refresh failed:', e.message); }
+  }
+  payloadMetaCache = getPayloadMetaFromFile();
+  return payloadMetaCache;
+}
+async function deletePayloadEverywhere() {
+  if (mongoPayloadCol) { try { await mongoPayloadCol.deleteOne({ _id: 'payload' }); } catch (e) { console.error('Mongo payload delete failed:', e.message); } }
+  try { fs.unlinkSync(PAYLOAD_FILE); } catch {}
+  try { fs.unlinkSync(PAYLOAD_META_FILE); } catch {}
+  payloadMetaCache = null;
+}
+function binaryToBuffer(enc) {
+  if (!enc) return null;
+  if (Buffer.isBuffer(enc)) return enc;
+  if (enc instanceof Uint8Array) return Buffer.from(enc);
+  if (enc.buffer) return Buffer.from(enc.buffer);
+  if (typeof enc.toString === 'function') { try { return Buffer.from(enc.toString(), 'binary'); } catch { return null; } }
+  return null;
+}
+async function savePayloadEncrypted(filename, plaintext) {
   ensureDataDir2();
   const enc = aesGcmEncrypt(payloadMasterKey(), plaintext, filename);
   const blob = Buffer.concat([PAYLOAD_MAGIC, enc.nonce, enc.tag, enc.ct]);
+  const meta = { filename, size: plaintext.length, sha256: sha256hex(plaintext), enc_size: blob.length, updated_at: nowIso() };
+  // Prefer MongoDB storage (permanent across redeploys), 15MB safety margin under the 16MB doc limit.
+  if (mongoPayloadCol && blob.length < 15 * 1024 * 1024) {
+    await mongoPayloadCol.updateOne({ _id: 'payload' }, { $set: { enc: blob, meta, updated_at: meta.updated_at } }, { upsert: true });
+    try { fs.unlinkSync(PAYLOAD_FILE); } catch {}
+    try { fs.unlinkSync(PAYLOAD_META_FILE); } catch {}
+    payloadMetaCache = meta;
+    return meta;
+  }
   const tmp = PAYLOAD_FILE + '.tmp';
   fs.writeFileSync(tmp, blob);
   fs.renameSync(tmp, PAYLOAD_FILE);
-  const meta = { filename, size: plaintext.length, sha256: sha256hex(plaintext), enc_size: blob.length, updated_at: nowIso() };
   fs.writeFileSync(PAYLOAD_META_FILE, JSON.stringify(meta, null, 2));
+  payloadMetaCache = meta;
   return meta;
 }
-function loadPayloadPlaintext() {
-  const meta = getPayloadMeta();
-  if (!meta || !fs.existsSync(PAYLOAD_FILE)) return null;
-  const blob = fs.readFileSync(PAYLOAD_FILE);
+async function loadPayloadPlaintext() {
+  let meta = getPayloadMeta();
+  let blob = null;
+  if (mongoPayloadCol) {
+    try {
+      const doc = await mongoPayloadCol.findOne({ _id: 'payload' });
+      if (doc && doc.enc) { blob = binaryToBuffer(doc.enc); meta = doc.meta || meta; }
+    } catch (e) { console.error('Mongo payload load failed, trying file:', e.message); }
+  }
+  if (!blob) {
+    meta = meta || getPayloadMetaFromFile();
+    if (!meta || !fs.existsSync(PAYLOAD_FILE)) return null;
+    blob = fs.readFileSync(PAYLOAD_FILE);
+  }
+  if (!meta) return null;
   const off = PAYLOAD_MAGIC.length;
   if (blob.length < off + 12 + 16 || !blob.subarray(0, off).equals(PAYLOAD_MAGIC)) throw new Error('payload file corrupt');
   const nonce = blob.subarray(off, off + 12);
@@ -628,7 +678,7 @@ const server = http.createServer(async (req, res) => {
     const auth = authenticateV2(req, res, 'payload', body.nonce);
     if (!auth) return;
     let loaded;
-    try { loaded = loadPayloadPlaintext(); } catch (e) { return sendJson(res, 500, { success: false, valid: false, status: 'payload_corrupt', message: e.message }); }
+    try { loaded = await loadPayloadPlaintext(); } catch (e) { return sendJson(res, 500, { success: false, valid: false, status: 'payload_corrupt', message: e.message }); }
     if (!loaded) return sendJson(res, 404, { success: false, valid: false, status: 'payload_not_ready', message: 'no mod payload uploaded by admin yet' });
     // Re-encrypt fresh for THIS device only: ephemeral X25519 -> HKDF -> AES-256-GCM.
     // Ciphertext intercepted by anyone else (or a patched client with no valid key) is useless.
@@ -688,16 +738,15 @@ const server = http.createServer(async (req, res) => {
       try { fname = decodeURIComponent(req.headers['x-filename'] || '') || fname; } catch {}
       fname = path.basename(fname).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'payload.so';
       try {
-        const meta = savePayloadEncrypted(fname, raw);
+        const meta = await savePayloadEncrypted(fname, raw);
         return sendJson(res, 200, { ok: true, payload: meta });
       } catch (e) { return sendJson(res, 500, { ok: false, message: e.message }); }
     }
     if (p === '/api/admin/payload' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, payload: getPayloadMeta() });
+      return sendJson(res, 200, { ok: true, payload: await refreshPayloadMeta() });
     }
     if (p === '/api/admin/payload' && req.method === 'DELETE') {
-      try { fs.unlinkSync(PAYLOAD_FILE); } catch {}
-      try { fs.unlinkSync(PAYLOAD_META_FILE); } catch {}
+      await deletePayloadEverywhere();
       return sendJson(res, 200, { ok: true });
     }
     const body = (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') ? await readBody(req) : {};
