@@ -39,9 +39,11 @@ function pubFromRaw(raw) {
   return crypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b656e032100', 'hex'), raw]), format: 'der', type: 'spki' });
 }
 async function j(method, path, body, headers = {}) {
+  const hdrs = { 'Content-Type': 'application/json', ...headers };
+  if (process.env.API_SECRET) hdrs['X-API-Key'] = process.env.API_SECRET;
   const r = await fetch(BASE + path, {
     method,
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: hdrs,
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   const text = await r.text();
