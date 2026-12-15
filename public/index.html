@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Zutech Panel</title>
+<style>
+  :root{
+    --bg:#07090d; --card:#12161d; --card2:#0d1117; --line:#232b36;
+    --text:#e8edf3; --muted:#8b96a5;
+    --cyan:#22d3ee; --green:#34d399; --red:#fb4d6d; --red2:#ff2e4d;
+    --amber:#fbbf24; --purple:#8b5cf6;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:"Segoe UI", Tahoma, Arial, sans-serif;
+    background:
+      radial-gradient(700px 400px at 85% -5%, rgba(34,211,238,.10), transparent 60%),
+      radial-gradient(700px 500px at 5% 30%, rgba(139,92,246,.08), transparent 60%),
+      var(--bg);
+    color:var(--text); min-height:100vh;
+  }
+  .wrap{max-width:620px;margin:0 auto;padding:18px 16px 120px}
+
+  /* header */
+  .topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px}
+  .brand{display:flex;align-items:center;gap:12px}
+  .brand-icon{
+    width:56px;height:56px;border-radius:16px;display:grid;place-items:center;flex:0 0 auto;
+    background:linear-gradient(145deg,#17263b,#101a2a);border:1px solid #1e3a55;
+    box-shadow:0 0 22px rgba(34,211,238,.22), inset 0 0 14px rgba(34,211,238,.08);color:#7dd3fc;
+  }
+  .brand h1{font-size:24px;margin:0;letter-spacing:.2px}
+  .brand .conn{color:var(--muted);font-size:13px;margin-top:2px;display:flex;align-items:center;gap:6px}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block}
+  .dot.off{background:var(--red);box-shadow:0 0 8px var(--red)}
+  .actions{display:flex;gap:8px}
+  .icon-btn{
+    position:relative;width:52px;height:52px;border-radius:16px;border:1px solid var(--line);
+    background:linear-gradient(160deg,#161c26,#0e131b);color:#c7d0dd;cursor:pointer;
+    display:grid;place-items:center;transition:transform .12s, border-color .12s;
+  }
+  .icon-btn:active{transform:scale(.94)}
+  .icon-btn.danger{color:#fda4af;border-color:#4a1f2b;background:linear-gradient(160deg,#22121a,#140d13)}
+  .icon-btn .badge{
+    position:absolute;top:-8px;inset-inline-end:-8px;min-width:22px;height:22px;padding:0 6px;border-radius:12px;
+    background:linear-gradient(135deg,#f43f5e,#dc2626);color:#fff;font-size:12px;font-weight:700;
+    display:grid;place-items:center;border:2px solid var(--bg);box-shadow:0 4px 10px rgba(244,63,94,.5);
+  }
+  .icon-btn .badge.hidden{display:none}
+  svg.ico{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+
+  /* stats */
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:20px}
+  .stat{
+    background:linear-gradient(165deg,#171d27,#0e131b);border:1px solid var(--line);border-radius:20px;
+    padding:16px 12px 14px;text-align:center;position:relative;overflow:hidden;
+  }
+  .stat::after{content:"";position:absolute;left:12%;right:12%;bottom:0;height:2px;border-radius:2px;background:var(--acc,#22d3ee);box-shadow:0 0 12px var(--acc,#22d3ee)}
+  .stat .label{color:var(--muted);font-size:13px}
+  .stat .num{font-size:34px;font-weight:800;margin-top:4px;color:var(--acc,#22d3ee);text-shadow:0 0 18px var(--acc,#22d3ee)}
+
+  .payload-card{background:linear-gradient(165deg,#171d27,#0e131b);border:1px solid var(--line);border-radius:20px;padding:16px;margin-top:16px}
+  .payload-card h3{margin:0 0 6px;font-size:16px}
+  .payload-card .sub{color:var(--muted);font-size:12.5px;line-height:1.9;margin-bottom:12px}
+  .payload-card .meta{font-family:Consolas,monospace;font-size:12px;color:#7dd3fc;direction:ltr;text-align:left;word-break:break-all;margin-bottom:12px}
+  .payload-row{display:flex;gap:8px}
+  .payload-row .ghost-btn{padding:11px 14px;border-radius:14px}
+  .section-head{display:flex;align-items:center;justify-content:space-between;margin:26px 2px 12px}
+  .section-head h2{font-size:21px;margin:0}
+  .section-head .time{color:var(--muted);font-size:13px;display:flex;align-items:center;gap:6px}
+  .search-row{display:flex;gap:8px;margin-bottom:12px}
+  .search-row input{
+    flex:1;background:#0f141c;border:1px solid var(--line);border-radius:14px;color:var(--text);
+    padding:11px 14px;font-size:14px;outline:none;font-family:inherit;
+  }
+  .search-row input:focus{border-color:#155e75}
+  .ghost-btn{
+    background:#10161f;border:1px solid var(--line);color:#c7d0dd;border-radius:14px;padding:0 14px;
+    font-size:13px;cursor:pointer;font-family:inherit;white-space:nowrap;
+  }
+  .ghost-btn:active{transform:scale(.96)}
+
+  /* key cards */
+  .key-card{
+    border-radius:26px;padding:2px;margin-bottom:16px;
+    background:linear-gradient(120deg, rgba(251,191,36,.55), rgba(34,211,238,.35) 40%, rgba(139,92,246,.45));
+    box-shadow:0 14px 34px rgba(0,0,0,.45);
+  }
+  .key-card.is-off{background:linear-gradient(120deg,#3a2027,#232b36 55%,#33202a)}
+  .key-inner{background:linear-gradient(170deg,#171d26,#10151d);border-radius:24px;padding:16px 16px 14px}
+  .key-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .pill{
+    display:inline-flex;align-items:center;gap:7px;padding:6px 14px;border-radius:999px;font-size:13px;font-weight:600;
+    border:1px solid #14532d;background:rgba(52,211,153,.12);color:#4ade80;flex:0 0 auto;
+  }
+  .pill .pdot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+  .pill.off{border-color:#5b2333;background:rgba(251,77,109,.12);color:#fb7185}
+  .pill.off .pdot{background:var(--red);box-shadow:0 0 8px var(--red)}
+  .pill.exp{border-color:#6b4e12;background:rgba(251,191,36,.12);color:#fbbf24}
+  .pill.exp .pdot{background:var(--amber);box-shadow:0 0 8px var(--amber)}
+  .key-name{font-family:Consolas,"Courier New",monospace;font-size:19px;font-weight:700;letter-spacing:.4px;text-align:left;direction:ltr;word-break:break-all}
+  .pin-mark{color:var(--amber);font-size:17px;vertical-align:-2px}
+  .key-btns{display:flex;gap:8px;margin-top:10px}
+  .mini-btn{
+    width:44px;height:40px;border-radius:13px;border:1px solid;display:grid;place-items:center;cursor:pointer;background:#0d1219;
+  }
+  .mini-btn:active{transform:scale(.92)}
+  .mini-btn.del{color:#fb7185;border-color:#5b2333}
+  .mini-btn.pin{color:#fbbf24;border-color:#6b4e12}
+  .mini-btn.pin.on{background:rgba(251,191,36,.16)}
+  .mini-btn.copy{color:#22d3ee;border-color:#164e63}
+  .mini-btn svg.ico{width:19px;height:19px}
+  .info-box{background:#0b0f16;border:1px solid #1b2330;border-radius:18px;padding:14px 16px;margin-top:14px}
+  .info-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0}
+  .info-row .lab{color:var(--muted);font-size:13px}
+  .info-row .val{font-size:15px;font-weight:600;text-align:left}
+  .info-row svg.ico{width:20px;height:20px;color:#9fb0c3;flex:0 0 auto}
+  .devices-list{margin-top:8px;border-top:1px dashed #1f2937;padding-top:8px}
+  .dev-chip{
+    font-family:Consolas,monospace;font-size:11px;color:#7dd3fc;background:#0c1a26;border:1px solid #123043;
+    border-radius:8px;padding:3px 8px;display:inline-block;margin:2px;direction:ltr;
+  }
+  .row-btns{display:grid;grid-template-columns:1fr 1fr 1fr;gap:9px;margin-top:14px}
+  .act-btn{
+    border-radius:15px;padding:13px 4px;font-size:15px;font-weight:700;cursor:pointer;border:1px solid transparent;
+    font-family:inherit;transition:transform .12s, opacity .12s;
+  }
+  .act-btn:active{transform:scale(.96)}
+  .act-btn.enable{background:linear-gradient(135deg,#0d9488,#0f766e);color:#ccfbf1;box-shadow:0 8px 20px rgba(13,148,136,.35)}
+  .act-btn.disable{background:linear-gradient(135deg,#f43f5e,#e11d48);color:#ffe4e6;box-shadow:0 8px 20px rgba(225,29,72,.35)}
+  .act-btn.date{background:linear-gradient(135deg,#4c1d95,#5b21b6);color:#e9d5ff;box-shadow:0 8px 20px rgba(124,58,237,.30)}
+  .act-btn:disabled{opacity:.28;box-shadow:none;cursor:not-allowed}
+  .reset-dev{margin-top:10px;width:100%;background:none;border:none;color:#64748b;font-size:12.5px;cursor:pointer;font-family:inherit;padding:4px}
+  .reset-dev:active{color:#fbbf24}
+
+  .empty{
+    text-align:center;color:var(--muted);border:1px dashed #263142;border-radius:20px;padding:34px 16px;font-size:14px;line-height:2;
+  }
+
+  .fab{
+    position:fixed;bottom:22px;inset-inline-end:20px;z-index:30;
+    background:linear-gradient(90deg,#06b6d4,#8b5cf6);color:#fff;border:none;cursor:pointer;
+    border-radius:20px;padding:16px 24px;font-size:17px;font-weight:800;font-family:inherit;
+    box-shadow:0 14px 34px rgba(59,130,246,.45);display:flex;align-items:center;gap:10px;
+  }
+  .fab:active{transform:scale(.96)}
+  .footer{text-align:center;color:#5b6675;font-size:12.5px;margin-top:26px;letter-spacing:.3px}
+
+  /* login */
+  #loginScreen{min-height:100vh;display:grid;place-items:center;padding:20px}
+  .login-card{
+    width:100%;max-width:380px;background:linear-gradient(170deg,#151b25,#0d1219);border:1px solid var(--line);
+    border-radius:26px;padding:30px 24px;text-align:center;box-shadow:0 24px 50px rgba(0,0,0,.5);
+  }
+  .login-card .brand-icon{margin:0 auto 14px;width:64px;height:64px;border-radius:20px}
+  .login-card h1{margin:0 0 4px;font-size:24px}
+  .login-card p{color:var(--muted);margin:0 0 20px;font-size:13.5px}
+  .field{margin-bottom:12px;text-align:left}
+  .field label{display:block;color:var(--muted);font-size:13px;margin-bottom:6px}
+  .field input,.field select{
+    width:100%;background:#0b0f16;border:1px solid var(--line);border-radius:14px;color:var(--text);
+    padding:13px 14px;font-size:15px;outline:none;font-family:inherit;
+  }
+  .field input:focus,.field select:focus{border-color:#155e75}
+  .field input[type="number"]{direction:ltr;text-align:left}
+  .primary-btn{
+    width:100%;border:none;border-radius:16px;padding:15px;font-size:16px;font-weight:800;cursor:pointer;
+    background:linear-gradient(90deg,#06b6d4,#8b5cf6);color:#fff;font-family:inherit;
+    box-shadow:0 12px 28px rgba(59,130,246,.4);
+  }
+  .primary-btn:active{transform:scale(.98)}
+  .primary-btn:disabled{opacity:.55}
+  .err{color:#fb7185;font-size:13px;min-height:19px;margin-top:10px}
+  .hint{color:#546274;font-size:12px;margin-top:12px;line-height:1.9}
+
+  /* modal */
+  .modal-bg{
+    position:fixed;inset:0;background:rgba(3,5,8,.78);backdrop-filter:blur(4px);z-index:50;
+    display:none;align-items:flex-end;justify-content:center;padding:0;
+  }
+  .modal-bg.show{display:flex}
+  .modal{
+    width:100%;max-width:520px;background:linear-gradient(175deg,#161d28,#0e131b);
+    border:1px solid var(--line);border-bottom:none;border-radius:26px 26px 0 0;padding:22px 20px 30px;
+    animation:up .22s ease;max-height:92vh;overflow-y:auto;
+  }
+  @keyframes up{from{transform:translateY(36px);opacity:.4}to{transform:none;opacity:1}}
+  .modal h3{margin:0 0 4px;font-size:20px}
+  .modal .sub{color:var(--muted);font-size:13px;margin:0 0 18px}
+  .modal .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .modal-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px}
+  .cancel-btn{background:#141b25;border:1px solid var(--line);color:#c7d0dd;border-radius:16px;padding:15px;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit}
+  .check-line{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13.5px;margin:2px 0 12px;cursor:pointer}
+  .check-line input{width:18px;height:18px;accent-color:#06b6d4}
+  .generated-box{
+    direction:ltr;text-align:center;font-family:Consolas,monospace;background:#07131c;border:1px dashed #155e75;
+    color:#67e8f9;border-radius:14px;padding:14px;font-size:16px;word-break:break-all;margin-top:6px;
+  }
+
+  #toast{
+    position:fixed;bottom:96px;left:50%;transform:translateX(-50%) translateY(20px);z-index:80;
+    background:#131b26;border:1px solid #2b3a4d;color:var(--text);border-radius:14px;padding:12px 20px;
+    font-size:14px;font-weight:600;opacity:0;pointer-events:none;transition:.25s;box-shadow:0 16px 36px rgba(0,0,0,.55);
+    max-width:88vw;text-align:center;
+  }
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .hidden{display:none !important}
+  @media (max-width:420px){
+    .brand h1{font-size:20px}
+    .stat .num{font-size:27px}
+    .key-name{font-size:16.5px}
+    .icon-btn{width:46px;height:46px}
+  }
+</style>
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="loginScreen">
+  <div class="login-card">
+    <div class="brand-icon">
+      <svg class="ico" viewBox="0 0 24 24" style="width:30px;height:30px"><circle cx="8" cy="15" r="4.5"/><path d="M11.5 11.5 20 3"/><path d="M16 7l3 3"/></svg>
+    </div>
+    <h1>Zutech Panel</h1>
+    <p>License Key Management Panel</p>
+    <form id="loginForm">
+      <div class="field">
+        <label for="loginPass">Admin Password</label>
+        <input id="loginPass" type="password" autocomplete="current-password" placeholder="••••••••" required>
+      </div>
+      <button class="primary-btn" id="loginBtn" type="submit">Login to Panel</button>
+      <div class="err" id="loginErr"></div>
+    </form>
+    <div class="hint">Password is set via the environment variable<br><span dir="ltr" style="font-family:Consolas,monospace">ADMIN_PASSWORD</span> when deploying</div>
+  </div>
+</div>
+
+<!-- PANEL -->
+<div id="panelScreen" class="hidden">
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg class="ico" viewBox="0 0 24 24" style="width:28px;height:28px"><circle cx="8" cy="15" r="4.5"/><path d="M11.5 11.5 20 3"/><path d="M16 7l3 3"/></svg>
+        </div>
+        <div>
+          <h1>Zutech Panel</h1>
+          <div class="conn"><span>Connected</span><span class="dot" id="connDot"></span></div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="icon-btn" id="exportBtn" title="Export backup" aria-label="Export">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>
+        </button>
+        <button class="icon-btn" id="refreshBtn" title="Refresh" aria-label="Refresh">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v5h-5"/></svg>
+        </button>
+        <button class="icon-btn danger" id="clearStoppedBtn" title="Delete stopped keys" aria-label="Delete stopped">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>
+          <span class="badge hidden" id="stoppedBadge">0</span>
+        </button>
+        <button class="icon-btn" id="logoutBtn" title="Logout" aria-label="Logout">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat" style="--acc:#22d3ee"><div class="label">Total Keys</div><div class="num" id="statTotal">0</div></div>
+      <div class="stat" style="--acc:#34d399"><div class="label">Active</div><div class="num" id="statActive">0</div></div>
+      <div class="stat" style="--acc:#fb7185"><div class="label">Stopped</div><div class="num" id="statStopped">0</div></div>
+    </div>
+
+    <div class="payload-card">
+      <h3>Mod Payload (v2 — .so Protection)</h3>
+      <div class="sub">Upload your mod file here (e.g. mod.so). It is stored encrypted on the server and only a device bound to a valid key can receive it — every download is encrypted for that device alone. Do not use the legacy /api/verify with a .so loader.</div>
+      <div class="meta" id="payloadMeta">—</div>
+      <div class="payload-row">
+        <label class="ghost-btn" for="payloadFile" style="cursor:pointer">Upload New Payload</label>
+        <input id="payloadFile" type="file" accept=".so,.bin,.dex,.apk" hidden>
+        <button class="ghost-btn" id="payloadDeleteBtn" type="button">Delete Payload</button>
+      </div>
+    </div>
+
+    <div class="section-head">
+      <h2>Keys</h2>
+      <div class="time">
+        <svg class="ico" viewBox="0 0 24 24" style="width:17px;height:17px;color:#8b96a5"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span id="clock">--:--</span>
+      </div>
+    </div>
+
+    <div class="search-row">
+      <input id="searchInput" type="search" placeholder="Search for a key…">
+      <button class="ghost-btn" id="showAllBtn" type="button">All</button>
+    </div>
+
+    <div id="keysList"></div>
+    <div class="footer">Zutech License Panel · v2.0 (signed-token)</div>
+  </div>
+
+  <button class="fab" id="newKeyBtn" type="button">
+    <span style="font-size:22px;line-height:1">+</span><span>New Key</span>
+  </button>
+</div>
+
+<!-- CREATE MODAL -->
+<div class="modal-bg" id="createModal">
+  <div class="modal">
+    <h3>New Key</h3>
+    <p class="sub">Leave the key field empty to auto-generate a key</p>
+    <form id="createForm">
+      <div class="field">
+        <label for="newKeyName">Key Name (optional)</label>
+        <input id="newKeyName" type="text" placeholder="ZUTECH_VIP_001" style="direction:ltr;text-align:left;font-family:Consolas,monospace">
+      </div>
+      <div class="row2">
+        <div class="field">
+          <label for="newKeyDevices">Device Limit</label>
+          <input id="newKeyDevices" type="number" min="1" max="100000" value="1">
+        </div>
+        <div class="field">
+          <label for="newKeyPrefix">Generation Prefix</label>
+          <input id="newKeyPrefix" type="text" value="ZUTECH" style="direction:ltr;text-align:left">
+        </div>
+      </div>
+      <label class="check-line"><input type="checkbox" id="newKeyNoExpiry"> No expiry</label>
+      <div class="field" id="newKeyExpiryWrap">
+        <label for="newKeyExpiry">Expiry Date</label>
+        <input id="newKeyExpiry" type="datetime-local">
+      </div>
+      <label class="check-line"><input type="checkbox" id="newKeyPinned"> Pin key to top</label>
+      <div class="err" id="createErr"></div>
+      <div id="createdResult" class="hidden">
+        <div class="generated-box" id="createdKeyText"></div>
+      </div>
+      <div class="modal-actions">
+        <button type="submit" class="primary-btn" id="createSubmitBtn">Create Key</button>
+        <button type="button" class="cancel-btn" data-close="createModal">Close</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- EDIT MODAL -->
+<div class="modal-bg" id="editModal">
+  <div class="modal">
+    <h3>Edit Key</h3>
+    <p class="sub" id="editKeyName" style="direction:ltr;text-align:left;font-family:Consolas,monospace"></p>
+    <form id="editForm">
+      <div class="field">
+        <label for="editMaxDevices">Device Limit</label>
+        <input id="editMaxDevices" type="number" min="1" max="100000">
+      </div>
+      <label class="check-line"><input type="checkbox" id="editNoExpiry"> No expiry</label>
+      <div class="field" id="editExpiryWrap">
+        <label for="editExpiry">Expiry Date</label>
+        <input id="editExpiry" type="datetime-local">
+      </div>
+      <div class="err" id="editErr"></div>
+      <div class="modal-actions">
+        <button type="submit" class="primary-btn">Save Changes</button>
+        <button type="button" class="cancel-btn" data-close="editModal">Cancel</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const TOKEN_KEY = 'zutech_admin_token';
+let allKeys = [];
+let editingKey = null;
+let toastTimer = null;
+
+function token() { return localStorage.getItem(TOKEN_KEY) || ''; }
+function setToken(t) { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); }
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+function fmtDate(iso) {
+  if (!iso) return 'No expiry';
+  const d = new Date(iso);
+  if (isNaN(d)) return '—';
+  let h = d.getHours();
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12; if (h === 0) h = 12;
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} at ${h}:${mm} ${ampm}`;
+}
+function fmtTime(d) {
+  let h = d.getHours();
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12; if (h === 0) h = 12;
+  return `${h}:${String(d.getMinutes()).padStart(2,'0')} ${ampm}`;
+}
+function tickClock() { $('#clock').textContent = fmtTime(new Date()); }
+setInterval(tickClock, 15000); tickClock();
+
+async function api(path, opts) {
+  const options = Object.assign({ headers: {} }, opts || {});
+  if (token()) options.headers['Authorization'] = 'Bearer ' + token();
+  if (options.body && typeof options.body === 'object') {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(options.body);
+  }
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { setToken(''); showLogin('Session expired, please log in again'); }
+  return { status: res.status, data };
+}
+
+function showLogin(msg) {
+  $('#panelScreen').classList.add('hidden');
+  $('#loginScreen').classList.remove('hidden');
+  if (msg) $('#loginErr').textContent = msg;
+}
+function showPanel() {
+  $('#loginScreen').classList.add('hidden');
+  $('#panelScreen').classList.remove('hidden');
+  loadKeys();
+  loadPayloadMeta();
+}
+
+async function loadPayloadMeta() {
+  const el = $('#payloadMeta');
+  if (!el) return;
+  try {
+    const { data } = await api('/api/admin/payload');
+    if (data.ok && data.payload) {
+      el.textContent = data.payload.filename + ' · ' + data.payload.size + ' bytes · sha256 ' + String(data.payload.sha256 || '').slice(0, 16) + '… · ' + data.payload.updated_at;
+    } else {
+      el.textContent = 'No payload yet — upload your mod file';
+    }
+  } catch (e) { el.textContent = 'Could not load payload status'; }
+}
+$('#payloadFile').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (!confirm('Upload "' + f.name + '" as Mod Payload? This will replace any existing payload.')) return;
+  try {
+    const buf = await f.arrayBuffer();
+    const res = await fetch('/api/admin/payload', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token(), 'X-Filename': encodeURIComponent(f.name), 'Content-Type': 'application/octet-stream' }, body: buf });
+    const data = await res.json().catch(() => ({}));
+    if (data.ok) { toast('Payload uploaded'); loadPayloadMeta(); } else toast(data.message || 'Upload failed');
+  } catch (err) { toast('Upload failed'); }
+});
+$('#payloadDeleteBtn').addEventListener('click', async () => {
+  if (!confirm('Delete Mod Payload from the server? No device will be able to download it afterwards.')) return;
+  const { data } = await api('/api/admin/payload', { method: 'DELETE', body: {} });
+  if (data.ok) { toast('Payload deleted'); loadPayloadMeta(); } else toast(data.message || 'Something went wrong');
+});
+
+$('#loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#loginErr').textContent = '';
+  const btn = $('#loginBtn');
+  btn.disabled = true; btn.textContent = 'Logging in…';
+  try {
+    const res = await fetch('/api/admin/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: $('#loginPass').value })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.token) {
+      $('#loginErr').textContent = data.message || 'Incorrect password';
+      return;
+    }
+    setToken(data.token);
+    $('#loginPass').value = '';
+    showPanel();
+    toast('Welcome to Zutech Panel');
+  } catch (err) {
+    $('#loginErr').textContent = 'Could not connect to the server';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Login to Panel';
+  }
+});
+
+$('#logoutBtn').addEventListener('click', async () => {
+  try { await api('/api/admin/logout', { method: 'POST', body: {} }); } catch (e) {}
+  setToken('');
+  showLogin('');
+  toast('Logged out');
+});
+$('#refreshBtn').addEventListener('click', () => { loadKeys(true); });
+$('#clearStoppedBtn').addEventListener('click', async () => {
+  const stopped = allKeys.filter(k => k.status !== 'active').length;
+  if (!stopped) { toast('No stopped keys'); return; }
+  if (!confirm(`Delete ${stopped} stopped/expired key(s) permanently?`)) return;
+  const { data } = await api('/api/admin/clear-stopped', { method: 'POST', body: {} });
+  if (data.ok) { toast('Stopped keys deleted'); loadKeys(); }
+  else toast(data.message || 'Something went wrong');
+});
+$('#exportBtn').addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/admin/export', { headers: { 'Authorization': 'Bearer ' + token() } });
+    if (!res.ok) { toast('Export failed'); return; }
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'zutech-keys-backup.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast('Backup exported');
+  } catch (e) { toast('Export failed'); }
+});
+
+function statusPill(k) {
+  if (k.status === 'active') return '<span class="pill"><span class="pdot"></span>Active</span>';
+  if (k.status === 'expired') return '<span class="pill exp"><span class="pdot"></span>Expired</span>';
+  return '<span class="pill off"><span class="pdot"></span>Stopped</span>';
+}
+const SVG = {
+  trash: '<svg class="ico" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>',
+  pin: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 3h6l1 5 3 2H5l3-2z"/><path d="M12 10v7"/></svg>',
+  copy: '<svg class="ico" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+  cal: '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+  phone: '<svg class="ico" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg>'
+};
+
+function renderKeys() {
+  const q = ($('#searchInput').value || '').trim().toUpperCase();
+  const list = allKeys.filter(k => !q || k.key.toUpperCase().includes(q));
+  const box = $('#keysList');
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">No matching keys<br>Tap "New Key" below to create your first key</div>';
+    return;
+  }
+  box.innerHTML = list.map(k => {
+    const isOff = k.status !== 'active';
+    const devices = (k.devices || []).map(d =>
+      `<span class="dev-chip" title="${esc(d.id)}${d.pub_fingerprint ? ' · key:' + esc(d.pub_fingerprint) : ''}">${esc(String(d.id).length > 20 ? String(d.id).slice(0, 20) + '…' : d.id)}${d.pub_fingerprint ? ' 🔑' + esc(d.pub_fingerprint) : ''}</span>`).join('');
+    return `
+    <div class="key-card ${isOff ? 'is-off' : ''}">
+      <div class="key-inner">
+        <div class="key-top">
+          ${statusPill(k)}
+          <div class="key-name">${esc(k.key)} ${k.pinned ? '<span class="pin-mark" title="Pinned">📌</span>' : ''}</div>
+        </div>
+        <div class="key-btns">
+          <button type="button" class="mini-btn copy" data-action="copy" data-key="${esc(k.key)}" title="Copy key">${SVG.copy}</button>
+          <button type="button" class="mini-btn pin ${k.pinned ? 'on' : ''}" data-action="pin" data-key="${esc(k.key)}" title="Pin">${SVG.pin}</button>
+          <button type="button" class="mini-btn del" data-action="delete" data-key="${esc(k.key)}" title="Delete">${SVG.trash}</button>
+        </div>
+        <div class="info-box">
+          <div class="info-row">
+            <span class="lab">Expiry Date</span>
+            <span style="display:flex;align-items:center;gap:10px"><span class="val">${esc(fmtDate(k.expires_at))}</span>${SVG.cal}</span>
+          </div>
+          <div class="info-row">
+            <span class="lab">Devices</span>
+            <span style="display:flex;align-items:center;gap:10px"><span class="val">${k.devices_used} / ${k.max_devices} device(s)</span>${SVG.phone}</span>
+          </div>
+          ${devices ? `<div class="devices-list">${devices}</div>` : ''}
+        </div>
+        <div class="row-btns">
+          <button type="button" class="act-btn enable" data-action="enable" data-key="${esc(k.key)}" ${k.active ? 'disabled' : ''}>Enable</button>
+          <button type="button" class="act-btn disable" data-action="disable" data-key="${esc(k.key)}" ${!k.active ? 'disabled' : ''}>Disable</button>
+          <button type="button" class="act-btn date" data-action="edit" data-key="${esc(k.key)}">Edit Date</button>
+        </div>
+        ${(k.devices_used > 0) ? `<button type="button" class="reset-dev" data-action="reset-devices" data-key="${esc(k.key)}">Reset linked devices (unlink all)</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function loadKeys(announce) {
+  const { status, data } = await api('/api/admin/keys');
+  if (status === 401) return;
+  if (!data.ok) { $('#connDot').classList.add('off'); if (announce) toast('Could not load keys'); return; }
+  $('#connDot').classList.remove('off');
+  allKeys = data.keys || [];
+  const st = data.stats || { total: allKeys.length, active: 0, stopped: 0 };
+  $('#statTotal').textContent = st.total;
+  $('#statActive').textContent = st.active;
+  $('#statStopped').textContent = st.stopped;
+  const badge = $('#stoppedBadge');
+  badge.textContent = st.stopped;
+  badge.classList.toggle('hidden', !st.stopped);
+  renderKeys();
+  if (announce) toast('Refreshed');
+}
+$('#searchInput').addEventListener('input', renderKeys);
+$('#showAllBtn').addEventListener('click', () => { $('#searchInput').value = ''; renderKeys(); });
+
+function copyText(txt) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(txt);
+  }
+  const ta = document.createElement('textarea');
+  ta.value = txt; document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); } catch (e) {}
+  ta.remove(); return Promise.resolve();
+}
+
+$('#keysList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-action]');
+  if (!btn) return;
+  const action = btn.dataset.action;
+  const keyName = btn.dataset.key;
+  const rec = allKeys.find(k => k.key === keyName);
+  if (action === 'copy') { await copyText(keyName); toast('Key copied'); return; }
+  if (action === 'delete') {
+    if (!confirm(`Delete this key permanently?\n${keyName}`)) return;
+    const { data } = await api('/api/admin/keys/' + encodeURIComponent(keyName), { method: 'DELETE' });
+    if (data.ok) { toast('Key deleted'); loadKeys(); } else toast(data.message || 'Something went wrong');
+    return;
+  }
+  if (action === 'pin') {
+    const { data } = await api('/api/admin/keys/' + encodeURIComponent(keyName), { method: 'PATCH', body: { pinned: !(rec && rec.pinned) } });
+    if (data.ok) loadKeys(); else toast(data.message || 'Something went wrong');
+    return;
+  }
+  if (action === 'enable' || action === 'disable') {
+    const { data } = await api('/api/admin/keys/' + encodeURIComponent(keyName), { method: 'PATCH', body: { active: action === 'enable' } });
+    if (data.ok) { toast(action === 'enable' ? 'Key enabled' : 'Key disabled'); loadKeys(); }
+    else toast(data.message || 'Something went wrong');
+    return;
+  }
+  if (action === 'reset-devices') {
+    if (!confirm('Unlink all devices from this key? Current devices will need to activate again.')) return;
+    const { data } = await api('/api/admin/keys/' + encodeURIComponent(keyName) + '/reset-devices', { method: 'POST', body: {} });
+    if (data.ok) { toast('Devices reset'); loadKeys(); } else toast(data.message || 'Something went wrong');
+    return;
+  }
+  if (action === 'edit' && rec) { openEdit(rec); return; }
+});
+
+/* modals */
+document.querySelectorAll('[data-close]').forEach(b => {
+  b.addEventListener('click', () => $('#' + b.dataset.close).classList.remove('show'));
+});
+document.querySelectorAll('.modal-bg').forEach(m => {
+  m.addEventListener('click', (e) => { if (e.target === m) m.classList.remove('show'); });
+});
+function toLocalInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function fromLocalInput(v) {
+  if (!v) return null;
+  const d = new Date(v);
+  return isNaN(d) ? null : d.toISOString();
+}
+
+/* create */
+$('#newKeyNoExpiry').addEventListener('change', (e) => {
+  $('#newKeyExpiryWrap').style.opacity = e.target.checked ? '.35' : '1';
+  $('#newKeyExpiry').disabled = e.target.checked;
+});
+$('#newKeyBtn').addEventListener('click', () => {
+  $('#createErr').textContent = '';
+  $('#createdResult').classList.add('hidden');
+  $('#createSubmitBtn').textContent = 'Create Key';
+  const d = new Date(Date.now() + 30 * 86400000);
+  $('#newKeyExpiry').value = toLocalInput(d.toISOString());
+  $('#createModal').classList.add('show');
+});
+$('#createForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#createErr').textContent = '';
+  const body = {
+    key: $('#newKeyName').value.trim() || undefined,
+    prefix: $('#newKeyPrefix').value.trim() || 'ZUTECH',
+    max_devices: parseInt($('#newKeyDevices').value, 10) || 1,
+    pinned: $('#newKeyPinned').checked,
+    no_expiry: $('#newKeyNoExpiry').checked,
+    expires_at: $('#newKeyNoExpiry').checked ? null : fromLocalInput($('#newKeyExpiry').value)
+  };
+  if (!body.no_expiry && !body.expires_at) { $('#createErr').textContent = 'Choose an expiry date or enable "No expiry"'; return; }
+  const btn = $('#createSubmitBtn');
+  btn.disabled = true; btn.textContent = 'Creating…';
+  try {
+    const { status, data } = await api('/api/admin/keys', { method: 'POST', body });
+    if (!data.ok) { $('#createErr').textContent = data.message || 'Something went wrong'; return; }
+    $('#createdKeyText').textContent = data.key.key;
+    $('#createdResult').classList.remove('hidden');
+    btn.textContent = 'Created — copy the key';
+    await copyText(data.key.key);
+    toast('Key created and copied');
+    loadKeys();
+  } finally { btn.disabled = false; if (!$('#createdResult').classList.contains('hidden')) btn.textContent = 'Create Another Key'; else btn.textContent = 'Create Key'; }
+});
+
+/* edit */
+function openEdit(rec) {
+  editingKey = rec.key;
+  $('#editKeyName').textContent = rec.key;
+  $('#editErr').textContent = '';
+  $('#editMaxDevices').value = rec.max_devices;
+  $('#editNoExpiry').checked = !rec.expires_at;
+  $('#editExpiryWrap').style.opacity = rec.expires_at ? '1' : '.35';
+  $('#editExpiry').disabled = !rec.expires_at;
+  $('#editExpiry').value = rec.expires_at ? toLocalInput(rec.expires_at) : toLocalInput(new Date(Date.now() + 30*86400000).toISOString());
+  $('#editModal').classList.add('show');
+}
+$('#editNoExpiry').addEventListener('change', (e) => {
+  $('#editExpiryWrap').style.opacity = e.target.checked ? '.35' : '1';
+  $('#editExpiry').disabled = e.target.checked;
+});
+$('#editForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!editingKey) return;
+  $('#editErr').textContent = '';
+  const body = {
+    max_devices: parseInt($('#editMaxDevices').value, 10) || 1,
+    no_expiry: $('#editNoExpiry').checked,
+    expires_at: $('#editNoExpiry').checked ? null : fromLocalInput($('#editExpiry').value)
+  };
+  if (!body.no_expiry && !body.expires_at) { $('#editErr').textContent = 'Choose an expiry date or enable "No expiry"'; return; }
+  const { data } = await api('/api/admin/keys/' + encodeURIComponent(editingKey), { method: 'PATCH', body });
+  if (!data.ok) { $('#editErr').textContent = data.message || 'Something went wrong'; return; }
+  $('#editModal').classList.remove('show');
+  toast('Changes saved');
+  loadKeys();
+});
+
+/* boot */
+if (token()) showPanel(); else showLogin('');
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+node_modules/
+data/
+.env
+*.pem
+payload.key
+license_private.pem
+.DS_Store

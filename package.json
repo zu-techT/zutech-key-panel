@@ -1,0 +1,17 @@
+{
+  "name": "zutech-key-panel",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Zutech License Panel v2 - Ed25519 signed-token licensing + per-device encrypted mod payload delivery for native (.so) loaders",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test:client": "node client/test-node-client.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "mongodb": "^6.0.0"
+  }
+}
