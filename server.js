@@ -830,8 +830,8 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 500, { ok: false, status: 'corrupt', message: 'stored app update is incomplete' });
         }
       } catch (e) {
-        console.error('App update chunk load failed:', e.message);
-        return sendJson(res, 500, { ok: false, status: 'error', message: 'failed to load app update' });
+        console.error('App update chunk load failed:', e && e.stack || e);
+        return sendJson(res, 500, { ok: false, status: 'error', message: 'failed to load app update', detail: String(e && e.message || e) });
       }
     } else {
       try { body = fs.readFileSync(APP_UPDATE_FILE); }
