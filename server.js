@@ -818,9 +818,13 @@ const server = http.createServer(async (req, res) => {
     let body = null;
     if (mongoAppChunkCol) {
       try {
-        const docs = await mongoAppChunkCol.find({ upload_id: meta.upload_id }).sort({ n: 1 }).toArray();
+        const idx = await mongoAppChunkCol.find({ upload_id: meta.upload_id }, { projection: { _id: 0, n: 1 } }).sort({ n: 1 }).toArray();
+        const docs = await mongoAppChunkCol.find({ upload_id: meta.upload_id }).toArray();
+        const byN = new Map(docs.map(d => [d.n, d]));
         const parts = [];
-        for (const c of docs) {
+        for (const ix of idx) {
+          const c = byN.get(ix.n);
+          if (!c) continue;
           const b = binaryToBuffer(c.data);
           if (b && b.length) parts.push(b);
         }
@@ -831,7 +835,7 @@ const server = http.createServer(async (req, res) => {
         }
       } catch (e) {
         console.error('App update chunk load failed:', e && e.stack || e);
-        return sendJson(res, 500, { ok: false, status: 'error', message: 'failed to load app update', detail: String(e && e.message || e) });
+        return sendJson(res, 500, { ok: false, status: 'error', message: 'failed to load app update' });
       }
     } else {
       try { body = fs.readFileSync(APP_UPDATE_FILE); }
