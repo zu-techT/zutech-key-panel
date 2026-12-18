@@ -421,13 +421,20 @@ function binaryToBuffer(enc) {
   if (typeof enc.toString === 'function') { try { return Buffer.from(enc.toString(), 'binary'); } catch { return null; } }
   return null;
 }
-async function savePayloadEncrypted(filename, plaintext) {
+async function savePayloadEncrypted(filename, plaintext, opts) {
   ensureDataDir2();
   fs.mkdirSync(PAYLOADS_DIR, { recursive: true });
   const id = payloadIdFromFilename(filename);
   const enc = aesGcmEncrypt(payloadMasterKey(), plaintext, filename);
   const blob = Buffer.concat([PAYLOAD_MAGIC, enc.nonce, enc.tag, enc.ct]);
-  const meta = { id, filename, size: plaintext.length, sha256: sha256hex(plaintext), enc_size: blob.length, updated_at: nowIso() };
+  const extra = opts || {};
+  const meta = {
+    id, filename, size: plaintext.length, sha256: sha256hex(plaintext),
+    enc_size: blob.length,
+    version: String(extra.version || '').trim().slice(0, 40),
+    notes: String(extra.notes || '').trim().slice(0, 1200),
+    updated_at: nowIso()
+  };
   // Prefer MongoDB storage (permanent across redeploys), 15MB safety margin under the 16MB doc limit.
   if (mongoPayloadCol && blob.length < 15 * 1024 * 1024) {
     await mongoPayloadCol.updateOne({ _id: id }, { $set: { enc: blob, meta, updated_at: meta.updated_at } }, { upsert: true });
@@ -447,6 +454,63 @@ async function savePayloadEncrypted(filename, plaintext) {
   fs.writeFileSync(payloadMetaFileFor(id), JSON.stringify(meta, null, 2));
   payloadMetaCache[id] = meta;
   return meta;
+}
+async function updatePayloadNotice(requestedId, version, notes) {
+  await refreshPayloadMeta();
+  const id = sanitizePayloadId(requestedId || '') || resolvePayloadId(requestedId || '');
+  const cur = payloadMetaCache[id] || getPayloadMetaFromFile(id);
+  if (!cur) return null;
+  const meta = { ...cur, id };
+  if (version !== undefined) meta.version = String(version || '').trim().slice(0, 40);
+  if (notes !== undefined) meta.notes = String(notes || '').trim().slice(0, 1200);
+  meta.notice_updated_at = nowIso();
+  meta.updated_at = meta.notice_updated_at;
+  if (mongoPayloadCol) {
+    try {
+      let doc = await mongoPayloadCol.findOne({ _id: id });
+      if (!doc && id === 'vasanth') doc = await mongoPayloadCol.findOne({ _id: 'payload' });
+      if (doc) {
+        await mongoPayloadCol.updateOne({ _id: doc._id }, { $set: { meta, updated_at: meta.updated_at } });
+        payloadMetaCache[id] = meta;
+        return meta;
+      }
+    } catch (e) { console.error('Payload notice update failed:', e.message); }
+  }
+  try {
+    fs.mkdirSync(PAYLOADS_DIR, { recursive: true });
+    fs.writeFileSync(payloadMetaFileFor(id), JSON.stringify(meta, null, 2));
+    if (id === 'vasanth') fs.writeFileSync(PAYLOAD_META_FILE, JSON.stringify(meta, null, 2));
+  } catch (e) { console.error('Payload notice file write failed:', e.message); }
+  payloadMetaCache[id] = meta;
+  return meta;
+}
+function payloadUpdateEntry(meta) {
+  if (!meta) return null;
+  return {
+    id: 'payload:' + (meta.sha256 || meta.updated_at || ''),
+    kind: 'payload',
+    version: meta.version || '',
+    notes: meta.notes || '',
+    updated_at: meta.updated_at || null,
+    sha256: meta.sha256 || null,
+    size: meta.size || null,
+    filename: meta.filename || null
+  };
+}
+function appUpdateEntry(meta) {
+  if (!meta) return null;
+  return {
+    id: 'app:' + (meta.version_code || 0) + ':' + (meta.sha256 || meta.updated_at || ''),
+    kind: 'app',
+    version: meta.version || '',
+    version_code: meta.version_code || 0,
+    notes: meta.notes || '',
+    updated_at: meta.updated_at || null,
+    sha256: meta.sha256 || null,
+    size: meta.size || null,
+    filename: meta.filename || null,
+    apk_url: '/api/v2/app/download'
+  };
 }
 async function loadPayloadPlaintext(requestedId) {
   await refreshPayloadMeta();
@@ -807,9 +871,28 @@ const server = http.createServer(async (req, res) => {
   // ===== App auto-update (public, read-only) =====
   if (p === '/api/v2/app/version' && req.method === 'GET') {
     if (!rateOk(req, 'appversion', 120, 60000)) return sendJson(res, 429, { ok: false, status: 'rate_limited', message: 'too many requests' });
-    const meta = await getAppUpdateMeta();
-    if (!meta) return sendJson(res, 404, { ok: false, status: 'no_update', message: 'no app update uploaded' });
-    return sendJson(res, 200, { ok: true, version: meta.version, version_code: meta.version_code, notes: meta.notes || '', size: meta.size, sha256: meta.sha256, apk_url: '/api/v2/app/download', updated_at: meta.updated_at });
+    const appMeta = await getAppUpdateMeta();
+    const payloadMeta = getPayloadMeta('xian') || getPayloadMeta();
+    const appEntry = appUpdateEntry(appMeta);
+    const payloadEntry = payloadUpdateEntry(payloadMeta);
+    if (!appEntry && !payloadEntry) return sendJson(res, 404, { ok: false, status: 'no_update', message: 'no app update uploaded' });
+    let latest = null;
+    if (appEntry && payloadEntry) latest = (Date.parse(payloadEntry.updated_at || 0) >= Date.parse(appEntry.updated_at || 0)) ? payloadEntry : appEntry;
+    else latest = appEntry || payloadEntry;
+    const flat = appEntry || { version: '', version_code: 0, notes: '', size: 0, sha256: null, updated_at: null };
+    return sendJson(res, 200, {
+      ok: true,
+      version: flat.version,
+      version_code: flat.version_code,
+      notes: flat.notes,
+      size: flat.size,
+      sha256: flat.sha256,
+      apk_url: '/api/v2/app/download',
+      updated_at: flat.updated_at,
+      app: appEntry,
+      payload: payloadEntry,
+      latest
+    });
   }
   if (p === '/api/v2/app/download' && req.method === 'GET') {
     if (!rateOk(req, 'appdownload', 30, 60000)) return sendJson(res, 429, { ok: false, status: 'rate_limited', message: 'too many requests' });
@@ -982,10 +1065,21 @@ const server = http.createServer(async (req, res) => {
       let fname = 'payload.so';
       try { fname = decodeURIComponent(req.headers['x-filename'] || '') || fname; } catch {}
       fname = path.basename(fname).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'payload.so';
+      const dec = (v) => { try { return decodeURIComponent(String(v || '')); } catch { return String(v || ''); } };
+      const payloadVersion = dec(req.headers['x-version'] || '').trim().slice(0, 40);
+      const payloadNotes = dec(req.headers['x-notes'] || '').trim().slice(0, 1200);
       try {
-        const meta = await savePayloadEncrypted(fname, raw);
+        const meta = await savePayloadEncrypted(fname, raw, { version: payloadVersion, notes: payloadNotes });
+        sendTelegram(`🧩 <b>ViXeN Payload Update</b>\nFile: <code>${htmlEsc(meta.filename)}</code>${meta.version ? `\nVersion: <code>${htmlEsc(meta.version)}</code>` : ''}\nSize: ${meta.size} bytes${meta.notes ? `\nNotes: ${htmlEsc(meta.notes)}` : ''}`).catch(() => {});
         return sendJson(res, 200, { ok: true, payload: meta });
       } catch (e) { return sendJson(res, 500, { ok: false, message: e.message }); }
+    }
+    if (p === '/api/admin/payload/notice' && (req.method === 'POST' || req.method === 'PUT')) {
+      const body = (req.method === 'POST' || req.method === 'PUT') ? await readBody(req) : {};
+      const meta = await updatePayloadNotice(body.name || body.id || '', body.version, body.notes);
+      if (!meta) return sendJson(res, 404, { ok: false, message: 'payload not found' });
+      sendTelegram(`📣 <b>ViXeN Menu Update Notice</b>${meta.version ? `\nVersion: <code>${htmlEsc(meta.version)}</code>` : ''}${meta.notes ? `\n${htmlEsc(meta.notes)}` : ''}`).catch(() => {});
+      return sendJson(res, 200, { ok: true, payload: meta });
     }
     if (p === '/api/admin/payload' && req.method === 'GET') {
       const metas = await refreshPayloadMeta();
@@ -1010,7 +1104,7 @@ const server = http.createServer(async (req, res) => {
       fname = path.basename(fname).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'vixen-update.apk';
       try {
         const meta = await saveAppUpdate(fname, raw, version, versionCode, notes);
-        sendTelegram(`📦 <b>ViXeN App Update</b>\nVersion: <code>${htmlEsc(meta.version)}</code> (code ${meta.version_code})\nSize: ${meta.size} bytes\nSHA-256: <code>${meta.sha256}</code>`).catch(() => {});
+        sendTelegram(`📦 <b>ViXeN App Update</b>\nVersion: <code>${htmlEsc(meta.version)}</code> (code ${meta.version_code})\nSize: ${meta.size} bytes\nSHA-256: <code>${meta.sha256}</code>${meta.notes ? `\nNotes: ${htmlEsc(meta.notes)}` : ''}`).catch(() => {});
         return sendJson(res, 200, { ok: true, app_update: meta });
       } catch (e) { return sendJson(res, 500, { ok: false, message: e.message }); }
     }
