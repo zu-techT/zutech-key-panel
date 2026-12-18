@@ -285,6 +285,23 @@
       </div>
     </div>
 
+    <div class="payload-card">
+      <h3>App Auto-Update (APK)</h3>
+      <div class="sub">Upload a new signed ViXeN APK here. Installed apps check this on launch and prompt users to update. Version code must be higher than the app's current version code.</div>
+      <div class="meta" id="appUpdateMeta">—</div>
+      <div class="payload-row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <input id="appVer" type="text" placeholder="Version name (e.g. 1.2.0)" style="flex:1;min-width:130px;background:#0b0f16;border:1px solid var(--line);border-radius:12px;color:var(--text);padding:10px 12px;font-size:13px;outline:none;font-family:inherit">
+        <input id="appCode" type="number" min="1" placeholder="Version code (e.g. 3)" style="width:150px;background:#0b0f16;border:1px solid var(--line);border-radius:12px;color:var(--text);padding:10px 12px;font-size:13px;outline:none;font-family:inherit">
+      </div>
+      <input id="appNotes" type="text" placeholder="Release notes (optional)" style="width:100%;box-sizing:border-box;background:#0b0f16;border:1px solid var(--line);border-radius:12px;color:var(--text);padding:10px 12px;font-size:13px;outline:none;margin-bottom:10px;font-family:inherit">
+      <div class="payload-row">
+        <label class="ghost-btn" for="appFile" style="cursor:pointer">Upload New APK</label>
+        <input id="appFile" type="file" accept=".apk" hidden>
+        <button class="ghost-btn" id="appDeleteBtn" type="button">Delete APK</button>
+        <button class="ghost-btn" id="tgTestBtn" type="button">Test Telegram</button>
+      </div>
+    </div>
+
     <div class="section-head">
       <h2>Keys</h2>
       <div class="time">
@@ -433,7 +450,52 @@ function showPanel() {
   $('#panelScreen').classList.remove('hidden');
   loadKeys();
   loadPayloadMeta();
+  loadAppUpdateMeta();
 }
+
+async function loadAppUpdateMeta() {
+  const el = $('#appUpdateMeta');
+  if (!el) return;
+  try {
+    const { data } = await api('/api/admin/app');
+    const m = data.app_update;
+    if (data.ok && m) {
+      el.style.whiteSpace = 'pre-line';
+      el.textContent = 'v' + m.version + ' (code ' + m.version_code + ') · ' + m.filename + ' · ' + m.size + ' bytes · sha256 ' + String(m.sha256 || '').slice(0, 16) + '… · ' + m.updated_at + (m.notes ? '\n' + m.notes : '');
+      if ($('#appVer') && !$('#appVer').value) $('#appVer').value = m.version || '';
+      if ($('#appCode') && !$('#appCode').value) $('#appCode').value = String(m.version_code || '');
+    } else {
+      el.style.whiteSpace = '';
+      el.textContent = 'No app update uploaded yet';
+    }
+  } catch (e) { el.textContent = 'Could not load app update status'; }
+}
+$('#appFile').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  const version = ($('#appVer').value || '').trim();
+  const code = ($('#appCode').value || '').trim();
+  const notes = ($('#appNotes').value || '').trim();
+  if (!version || !code) { toast('Enter version name and version code first'); return; }
+  if (!confirm('Upload "' + f.name + '" as app v' + version + ' (code ' + code + ')?')) return;
+  try {
+    const buf = await f.arrayBuffer();
+    const headers = { 'Authorization': 'Bearer ' + token(), 'X-Filename': encodeURIComponent(f.name), 'X-Version': encodeURIComponent(version), 'X-Version-Code': encodeURIComponent(code), 'X-Notes': encodeURIComponent(notes), 'Content-Type': 'application/octet-stream' };
+    const res = await fetch('/api/admin/app', { method: 'POST', headers, body: buf });
+    const data = await res.json().catch(() => ({}));
+    if (data.ok) { toast('App update uploaded'); $('#appNotes').value = ''; loadAppUpdateMeta(); } else toast(data.message || 'Upload failed');
+  } catch (err) { toast('Upload failed'); }
+});
+$('#appDeleteBtn').addEventListener('click', async () => {
+  if (!confirm('Delete the uploaded app update APK from the server?')) return;
+  const { data } = await api('/api/admin/app', { method: 'DELETE', body: {} });
+  if (data.ok) { toast('App update deleted'); loadAppUpdateMeta(); } else toast(data.message || 'Something went wrong');
+});
+$('#tgTestBtn').addEventListener('click', async () => {
+  const { data } = await api('/api/admin/telegram/test', { method: 'POST', body: {} });
+  toast(data.ok ? 'Telegram test sent ✅' : (data.message || 'Telegram not configured'));
+});
 
 async function loadPayloadMeta() {
   const el = $('#payloadMeta');

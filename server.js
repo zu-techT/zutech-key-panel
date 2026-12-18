@@ -19,8 +19,12 @@ const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'keys.js
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 // ---- V2 (native .so loader) settings ----
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const DATA_DIR = path.dirname(DATA_FILE);
+const APP_UPDATE_MAX_BYTES = 120 * 1024 * 1024;
+const APP_UPDATE_CHUNK_SIZE = 2 * 1024 * 1024;
+const APP_UPDATE_FILE = path.join(DATA_DIR, 'app_update.apk');
+const APP_UPDATE_META_FILE = path.join(DATA_DIR, 'app_update.json');
 const SIGNING_KEY_FILE = process.env.LICENSE_PRIVATE_KEY_FILE || path.join(DATA_DIR, 'license_private.pem');
 const PAYLOAD_FILE = path.join(DATA_DIR, 'payload.enc');
 const PAYLOAD_META_FILE = path.join(DATA_DIR, 'payload.json');
@@ -75,6 +79,9 @@ function saveDb(db, force) {
 let db = { keys: [] };
 let mongoCol = null;
 let mongoPayloadCol = null;
+let mongoAppMetaCol = null;
+let mongoAppChunkCol = null;
+let appUpdateMetaCache = null;
 let payloadMetaCache = {};
 let mongoSaveChain = Promise.resolve();
 function save() {
@@ -92,15 +99,19 @@ function save() {
   saveDb(db, false);
 }
 async function initDb() {
-  if (!MONGODB_URI) { db = loadDb(); payloadMetaCache = scanFilePayloads(); return; }
+  if (!MONGODB_URI) { db = loadDb(); payloadMetaCache = scanFilePayloads(); appUpdateMetaCache = readAppUpdateMetaFile(); return; }
   try {
     const { MongoClient } = await import('mongodb');
     const client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
     await client.connect();
     mongoCol = client.db(MONGODB_DB).collection('keys');
     mongoPayloadCol = client.db(MONGODB_DB).collection('payload');
+    mongoAppMetaCol = client.db(MONGODB_DB).collection('app_update');
+    mongoAppChunkCol = client.db(MONGODB_DB).collection('app_update_chunks');
     try { await refreshPayloadMeta(); }
     catch (e) { console.error('Payload meta load failed:', e.message); payloadMetaCache = {}; }
+    try { await getAppUpdateMeta(); }
+    catch (e) { console.error('App update meta load failed:', e.message); appUpdateMetaCache = null; }
     const doc = await mongoCol.findOne({ _id: 'state' });
     if (doc && Array.isArray(doc.keys)) {
       db = { keys: doc.keys };
@@ -119,8 +130,11 @@ async function initDb() {
     console.error('MongoDB init failed, falling back to DATA_FILE storage:', e.message);
     mongoCol = null;
     mongoPayloadCol = null;
+    mongoAppMetaCol = null;
+    mongoAppChunkCol = null;
     db = loadDb();
     payloadMetaCache = scanFilePayloads();
+    appUpdateMetaCache = readAppUpdateMetaFile();
   }
 }
 
@@ -455,6 +469,83 @@ function readRawBody(req, limit) {
   });
 }
 
+// ---------- app auto-update storage + Telegram alerts ----------
+function readAppUpdateMetaFile() {
+  try {
+    if (fs.existsSync(APP_UPDATE_META_FILE)) return JSON.parse(fs.readFileSync(APP_UPDATE_META_FILE, 'utf8'));
+  } catch (e) { console.error('App update meta read failed:', e.message); }
+  return null;
+}
+async function getAppUpdateMeta() {
+  if (mongoAppMetaCol) {
+    try {
+      const doc = await mongoAppMetaCol.findOne({ _id: 'app_update' });
+      if (doc) { const meta = { ...doc }; delete meta._id; appUpdateMetaCache = meta; return meta; }
+      appUpdateMetaCache = null;
+      return null;
+    } catch (e) { console.error('App update meta load failed:', e.message); }
+  }
+  appUpdateMetaCache = readAppUpdateMetaFile();
+  return appUpdateMetaCache;
+}
+async function saveAppUpdate(filename, raw, version, versionCode, notes) {
+  const meta = {
+    filename,
+    size: raw.length,
+    sha256: sha256hex(raw),
+    version: version || '0.0.0',
+    version_code: Math.max(1, parseInt(versionCode, 10) || 1),
+    notes: String(notes || '').slice(0, 1200),
+    upload_id: crypto.randomBytes(8).toString('hex'),
+    updated_at: nowIso()
+  };
+  if (mongoAppMetaCol && mongoAppChunkCol) {
+    const up = meta.upload_id;
+    const docs = [];
+    for (let off = 0, n = 0; off < raw.length; off += APP_UPDATE_CHUNK_SIZE, n++) {
+      docs.push({ _id: up + ':' + n, upload_id: up, n, data: raw.subarray(off, Math.min(off + APP_UPDATE_CHUNK_SIZE, raw.length)) });
+    }
+    if (docs.length) await mongoAppChunkCol.insertMany(docs);
+    await mongoAppMetaCol.updateOne({ _id: 'app_update' }, { $set: meta }, { upsert: true });
+    await mongoAppChunkCol.deleteMany({ upload_id: { $ne: up } });
+    try { fs.unlinkSync(APP_UPDATE_FILE); } catch {}
+    try { fs.unlinkSync(APP_UPDATE_META_FILE); } catch {}
+    appUpdateMetaCache = meta;
+    return meta;
+  }
+  ensureDataDir2();
+  const tmp = APP_UPDATE_FILE + '.tmp';
+  fs.writeFileSync(tmp, raw);
+  fs.renameSync(tmp, APP_UPDATE_FILE);
+  fs.writeFileSync(APP_UPDATE_META_FILE, JSON.stringify(meta, null, 2));
+  appUpdateMetaCache = meta;
+  return meta;
+}
+async function deleteAppUpdate() {
+  if (mongoAppMetaCol) { try { await mongoAppMetaCol.deleteOne({ _id: 'app_update' }); } catch (e) { console.error('App update meta delete failed:', e.message); } }
+  if (mongoAppChunkCol) { try { await mongoAppChunkCol.deleteMany({}); } catch (e) { console.error('App update chunks delete failed:', e.message); } }
+  try { fs.unlinkSync(APP_UPDATE_FILE); } catch {}
+  try { fs.unlinkSync(APP_UPDATE_META_FILE); } catch {}
+  appUpdateMetaCache = null;
+}
+function htmlEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+async function sendTelegram(text) {
+  const token = process.env.TELEGRAM_BOT_TOKEN || '';
+  const chat = process.env.TELEGRAM_CHAT_ID || '';
+  if (!token || !chat) return { ok: false, skipped: true, message: 'TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not configured on server' };
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true })
+    });
+    const j = await r.json().catch(() => null);
+    return { ok: !!(r.ok && j && j.ok), status: r.status, message: (j && (j.description || j.ok)) || '' };
+  } catch (e) { return { ok: false, message: e.message }; }
+}
+
 // ---------- helpers ----------
 const sessions = new Map(); // token -> expiresAt ms
 function nowIso() { return new Date().toISOString(); }
@@ -541,7 +632,7 @@ function sendJson(res, code, obj) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token, X-API-Key, X-Session-Proof, X-Filename',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token, X-API-Key, X-Session-Proof, X-Filename, X-Version, X-Version-Code, X-Notes',
     'Content-Length': Buffer.byteLength(body)
   });
   res.end(body);
@@ -686,14 +777,48 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token, X-API-Key, X-Session-Proof, X-Filename' });
+    res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token, X-API-Key, X-Session-Proof, X-Filename, X-Version, X-Version-Code, X-Notes' });
     return res.end();
   }
 
   // public health
   if (p === '/api/health' && req.method === 'GET') {
     const sig = initSigningKey();
-    return sendJson(res, 200, { ok: true, service: 'Zutech License Panel', version: VERSION, storage: mongoCol ? 'mongodb' : 'file', time: nowIso(), auth_v2: 'ed25519-signed-token', legacy_verify: 'unsafe-bool-do-not-use-for-native-loader', payload_ready: !!getPayloadMeta(), signing_fingerprint: sig.fingerprint });
+    return sendJson(res, 200, { ok: true, service: 'Zutech License Panel', version: VERSION, storage: mongoCol ? 'mongodb' : 'file', time: nowIso(), auth_v2: 'ed25519-signed-token', legacy_verify: 'unsafe-bool-do-not-use-for-native-loader', payload_ready: !!getPayloadMeta(), app_update_ready: !!(await getAppUpdateMeta()), telegram_ready: !!(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID), signing_fingerprint: sig.fingerprint });
+  }
+
+  // ===== App auto-update (public, read-only) =====
+  if (p === '/api/v2/app/version' && req.method === 'GET') {
+    if (!rateOk(req, 'appversion', 120, 60000)) return sendJson(res, 429, { ok: false, status: 'rate_limited', message: 'too many requests' });
+    const meta = await getAppUpdateMeta();
+    if (!meta) return sendJson(res, 404, { ok: false, status: 'no_update', message: 'no app update uploaded' });
+    return sendJson(res, 200, { ok: true, version: meta.version, version_code: meta.version_code, notes: meta.notes || '', size: meta.size, sha256: meta.sha256, apk_url: '/api/v2/app/download', updated_at: meta.updated_at });
+  }
+  if (p === '/api/v2/app/download' && req.method === 'GET') {
+    if (!rateOk(req, 'appdownload', 30, 60000)) return sendJson(res, 429, { ok: false, status: 'rate_limited', message: 'too many requests' });
+    const meta = await getAppUpdateMeta();
+    if (!meta) return sendJson(res, 404, { ok: false, status: 'no_update', message: 'no app update uploaded' });
+    const safeName = String(meta.filename || 'vixen-update.apk').replace(/[^\w.\-]/g, '_');
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Length': String(meta.size),
+      'Content-Disposition': `attachment; filename="${safeName}"`,
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*'
+    });
+    if (mongoAppChunkCol) {
+      try {
+        const cur = mongoAppChunkCol.find({ upload_id: meta.upload_id }).sort({ n: 1 });
+        for await (const c of cur) {
+          if (res.writableEnded) break;
+          const b = binaryToBuffer(c.data);
+          if (b) res.write(b);
+        }
+        return res.end();
+      } catch (e) { console.error('App update stream failed:', e.message); try { res.end(); } catch {} return; }
+    }
+    try { return res.end(fs.readFileSync(APP_UPDATE_FILE)); }
+    catch (e) { console.error('App update file read failed:', e.message); try { res.end(); } catch {} return; }
   }
 
   // ===== V2 API for native (.so) loader =====
@@ -737,6 +862,7 @@ const server = http.createServer(async (req, res) => {
       if (lic.devices.length >= lic.max_devices) return sendJson(res, 200, { success: false, valid: false, status: 'device_limit', message: 'device limit reached' });
       dev = { id: hwid, pub: devicePubB64, pubs: [devicePubB64], first_seen: nowIso(), last_seen: nowIso() };
       lic.devices.push(dev);
+      sendTelegram(`🔐 <b>ViXeN Panel</b>\nNew device login\nKey: <code>${htmlEsc(keyName)}</code>\nHWID: <code>${htmlEsc(hwid)}</code>\nTime: ${htmlEsc(nowIso())}`).catch(() => {});
     } else {
       if (!dev.pub) dev.pub = devicePubB64; // migrate legacy HWID-only binding
       if (!knownPubs.includes(devicePubB64)) knownPubs.push(devicePubB64);
@@ -835,6 +961,36 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/admin/payload' && req.method === 'DELETE') {
       const delId = await deletePayloadEverywhere(url.searchParams.get('name') || url.searchParams.get('id') || '');
       return sendJson(res, 200, { ok: true, id: delId });
+    }
+    // App auto-update APK upload (RAW BINARY) — must run before JSON body parsing.
+    if (p === '/api/admin/app' && (req.method === 'POST' || req.method === 'PUT')) {
+      const raw = await readRawBody(req, APP_UPDATE_MAX_BYTES);
+      if (raw === null) return sendJson(res, 413, { ok: false, message: 'APK too large (max 120MB) or read error' });
+      if (!raw.length || raw.length < 4 || raw[0] !== 0x50 || raw[1] !== 0x4b) return sendJson(res, 400, { ok: false, message: 'empty or invalid APK (ZIP expected)' });
+      const dec = (v) => { try { return decodeURIComponent(String(v || '')); } catch { return String(v || ''); } };
+      const version = dec(req.headers['x-version'] || '').trim().slice(0, 40);
+      const versionCode = parseInt(dec(req.headers['x-version-code'] || '1'), 10) || 1;
+      const notes = dec(req.headers['x-notes'] || '').trim().slice(0, 1200);
+      if (!version) return sendJson(res, 400, { ok: false, message: 'X-Version header required (e.g. 1.2.0)' });
+      let fname = dec(req.headers['x-filename'] || '') || 'vixen-update.apk';
+      fname = path.basename(fname).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'vixen-update.apk';
+      try {
+        const meta = await saveAppUpdate(fname, raw, version, versionCode, notes);
+        sendTelegram(`📦 <b>ViXeN App Update</b>\nVersion: <code>${htmlEsc(meta.version)}</code> (code ${meta.version_code})\nSize: ${meta.size} bytes\nSHA-256: <code>${meta.sha256}</code>`).catch(() => {});
+        return sendJson(res, 200, { ok: true, app_update: meta });
+      } catch (e) { return sendJson(res, 500, { ok: false, message: e.message }); }
+    }
+    if (p === '/api/admin/app' && req.method === 'GET') {
+      const meta = await getAppUpdateMeta();
+      return sendJson(res, 200, { ok: true, app_update: meta || null });
+    }
+    if (p === '/api/admin/app' && req.method === 'DELETE') {
+      await deleteAppUpdate();
+      return sendJson(res, 200, { ok: true });
+    }
+    if (p === '/api/admin/telegram/test' && req.method === 'POST') {
+      const r = await sendTelegram('✅ <b>ViXeN Panel</b>\nTelegram alerts are working.');
+      return sendJson(res, 200, r);
     }
     const body = (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') ? await readBody(req) : {};
 
