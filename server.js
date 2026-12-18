@@ -399,8 +399,18 @@ async function deletePayloadEverywhere(requestedId) {
 function binaryToBuffer(enc) {
   if (!enc) return null;
   if (Buffer.isBuffer(enc)) return enc;
-  if (enc instanceof Uint8Array) return Buffer.from(enc);
-  if (enc.buffer) return Buffer.from(enc.buffer);
+  if (enc instanceof Uint8Array) return Buffer.from(enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength));
+  if (typeof enc.value === 'function') {
+    try {
+      const v = enc.value();
+      if (v) return binaryToBuffer(v);
+    } catch {}
+  }
+  if (enc.buffer) {
+    const off = enc.byteOffset || 0;
+    const len = enc.byteLength || (enc.buffer.length - off);
+    return Buffer.from(enc.buffer).subarray(off, off + len);
+  }
   if (typeof enc.toString === 'function') { try { return Buffer.from(enc.toString(), 'binary'); } catch { return null; } }
   return null;
 }
