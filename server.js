@@ -401,15 +401,22 @@ function binaryToBuffer(enc) {
   if (Buffer.isBuffer(enc)) return enc;
   if (enc instanceof Uint8Array) return Buffer.from(enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength));
   if (typeof enc.value === 'function') {
-    try {
-      const v = enc.value();
-      if (v) return binaryToBuffer(v);
-    } catch {}
+    for (const raw of [true, false]) {
+      try {
+        const v = enc.value(raw);
+        if (v) return binaryToBuffer(v);
+      } catch {}
+    }
   }
   if (enc.buffer) {
-    const off = enc.byteOffset || 0;
-    const len = enc.byteLength || (enc.buffer.length - off);
-    return Buffer.from(enc.buffer).subarray(off, off + len);
+    const ub = enc.buffer;
+    if (ub instanceof ArrayBuffer) return Buffer.from(ub);
+    if (ArrayBuffer.isView(ub)) return Buffer.from(ub.buffer, ub.byteOffset, ub.byteLength);
+    if (ub.buffer instanceof ArrayBuffer) {
+      const off = ub.byteOffset || 0;
+      const len = ub.byteLength || (ub.buffer.byteLength - off);
+      return Buffer.from(ub.buffer, off, len);
+    }
   }
   if (typeof enc.toString === 'function') { try { return Buffer.from(enc.toString(), 'binary'); } catch { return null; } }
   return null;
@@ -808,27 +815,40 @@ const server = http.createServer(async (req, res) => {
     if (!rateOk(req, 'appdownload', 30, 60000)) return sendJson(res, 429, { ok: false, status: 'rate_limited', message: 'too many requests' });
     const meta = await getAppUpdateMeta();
     if (!meta) return sendJson(res, 404, { ok: false, status: 'no_update', message: 'no app update uploaded' });
+    let body = null;
+    if (mongoAppChunkCol) {
+      try {
+        const docs = await mongoAppChunkCol.find({ upload_id: meta.upload_id }).sort({ n: 1 }).toArray();
+        const parts = [];
+        for (const c of docs) {
+          const b = binaryToBuffer(c.data);
+          if (b && b.length) parts.push(b);
+        }
+        body = Buffer.concat(parts);
+        if (body.length !== meta.size) {
+          console.error('App update chunk size mismatch:', body.length, 'expected', meta.size, 'docs', docs.length);
+          return sendJson(res, 500, { ok: false, status: 'corrupt', message: 'stored app update is incomplete' });
+        }
+      } catch (e) {
+        console.error('App update chunk load failed:', e.message);
+        return sendJson(res, 500, { ok: false, status: 'error', message: 'failed to load app update' });
+      }
+    } else {
+      try { body = fs.readFileSync(APP_UPDATE_FILE); }
+      catch (e) {
+        console.error('App update file read failed:', e.message);
+        return sendJson(res, 500, { ok: false, status: 'error', message: 'app update file not found' });
+      }
+    }
     const safeName = String(meta.filename || 'vixen-update.apk').replace(/[^\w.\-]/g, '_');
     res.writeHead(200, {
       'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Length': String(meta.size),
+      'Content-Length': String(body.length),
       'Content-Disposition': `attachment; filename="${safeName}"`,
       'Cache-Control': 'no-store',
       'Access-Control-Allow-Origin': '*'
     });
-    if (mongoAppChunkCol) {
-      try {
-        const cur = mongoAppChunkCol.find({ upload_id: meta.upload_id }).sort({ n: 1 });
-        for await (const c of cur) {
-          if (res.writableEnded) break;
-          const b = binaryToBuffer(c.data);
-          if (b) res.write(b);
-        }
-        return res.end();
-      } catch (e) { console.error('App update stream failed:', e.message); try { res.end(); } catch {} return; }
-    }
-    try { return res.end(fs.readFileSync(APP_UPDATE_FILE)); }
-    catch (e) { console.error('App update file read failed:', e.message); try { res.end(); } catch {} return; }
+    return res.end(body);
   }
 
   // ===== V2 API for native (.so) loader =====
